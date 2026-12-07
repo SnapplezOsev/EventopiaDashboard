@@ -288,7 +288,9 @@ export default function Dashboard() {
         .then(res => res.ok ? res.json() : null)
         .then(data => {
           if (data?.functions) {
-            weekCacheRef.current.set(nextWeekStr, { data, timestamp: Date.now() });
+            if (!data.isOffline && !data.isStale) {
+              weekCacheRef.current.set(nextWeekStr, { data, timestamp: Date.now() });
+            }
             setNextWeekFunctions(data.functions);
           }
         })
@@ -719,7 +721,15 @@ export default function Dashboard() {
   useEffect(() => {
     currentOffsetRef.current = state.weekOffset;
   }, [state.weekOffset]);
+  const functionsLengthRef = useRef(state.functions.length);
+  useEffect(() => {
+    functionsLengthRef.current = state.functions.length;
+  }, [state.functions.length]);
   const prefetchTimerRef = useRef(null);
+  const isFetchingScheduleRef = useRef(false);
+  const activeFetchWeekRef = useRef(null);
+  const scheduleAbortRef = useRef(null);
+  const retrySecondsRef = useRef(10);
 
   // Background auto-sync to Google Calendar
   const isSyncingCalendarRef = useRef(false);
@@ -781,7 +791,7 @@ export default function Dashboard() {
         fetch(`/api/schedule?week=${nextWeekStr}`)
           .then(res => res.ok ? res.json() : null)
           .then(data => {
-            if (data?.functions) {
+            if (data?.functions && !data.isOffline && !data.isStale) {
               weekCacheRef.current.set(nextWeekStr, { data, timestamp: Date.now() });
               if (nextOffset === 1 || baseOffset === 0) {
                 setNextWeekFunctions(data.functions);
@@ -802,7 +812,7 @@ export default function Dashboard() {
           fetch(`/api/schedule?week=${prevWeekStr}`)
             .then(res => res.ok ? res.json() : null)
             .then(data => {
-              if (data?.functions) {
+              if (data?.functions && !data.isOffline && !data.isStale) {
                 weekCacheRef.current.set(prevWeekStr, { data, timestamp: Date.now() });
               }
             })
@@ -812,70 +822,81 @@ export default function Dashboard() {
     }, 2500);
   }, []);
 
-  // Fetch data with client-side cache and optional forceRefresh
+  // Fetch data with client-side cache and optional forceRefresh.
+  // Note: Never short-circuit on navigator.onLine because kiosk browsers can report stale false offline states.
   const fetchData = useCallback(async (forceRefresh = false, silent = false) => {
-    const { weekStr } = getWeekDetails(state.weekOffset);
-
-    // If browser is explicitly offline, try memory or localStorage
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      const cached = weekCacheRef.current.get(weekStr);
-      let localData = cached?.data;
-      if (!localData && typeof window !== 'undefined') {
-        try {
-          const stored = localStorage.getItem(`dashboard_week_${weekStr}`);
-          if (stored) localData = JSON.parse(stored);
-        } catch (e) {}
-      }
-      if (localData) {
-        dispatch({
-          type: 'FETCH_SUCCESS',
-          payload: {
-            ...localData,
-            isOffline: true,
-            isStale: true,
-            fetchError: 'Ingen internetanslutning — visar sparad data.'
-          }
-        });
-        return;
-      }
-      dispatch({ type: 'FETCH_ERROR', payload: 'Ingen internetanslutning' });
-      return;
-    }
+    const targetOffset = state.weekOffset;
+    const { weekStr } = getWeekDetails(targetOffset);
 
     // If not forcing refresh, check client cache first
     if (!forceRefresh) {
       const cached = weekCacheRef.current.get(weekStr);
-      if (cached?.data && (Date.now() - cached.timestamp < CLIENT_WEEK_CACHE_TTL)) {
+      if (cached?.data && !cached.data.isOffline && !cached.data.isStale && (Date.now() - cached.timestamp < CLIENT_WEEK_CACHE_TTL)) {
         dispatch({ type: 'FETCH_SUCCESS', payload: cached.data });
         setRetryCountdown(null);
-        scheduleIdlePrefetch(state.weekOffset);
+        scheduleIdlePrefetch(targetOffset);
         return;
       }
     }
 
+    // Avoid piling up overlapping background/retry requests for the same week
+    if (isFetchingScheduleRef.current) {
+      if (activeFetchWeekRef.current === weekStr && silent) {
+        return;
+      }
+      // Abort stale/previous request if switching weeks or explicitly forced
+      scheduleAbortRef.current?.abort();
+    }
+
+    const controller = new AbortController();
+    scheduleAbortRef.current = controller;
+    isFetchingScheduleRef.current = true;
+    activeFetchWeekRef.current = weekStr;
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 25000);
+
     dispatch({ type: 'FETCH_START', payload: { silent } });
     try {
-      const res = await fetch(`/api/schedule?week=${weekStr}${forceRefresh ? '&refresh=true' : ''}`);
+      const res = await fetch(`/api/schedule?week=${weekStr}${forceRefresh ? '&refresh=true' : ''}`, {
+        signal: controller.signal,
+        cache: 'no-store'
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      weekCacheRef.current.set(weekStr, { data, timestamp: Date.now() });
 
-      // Save to localStorage for resilient offline backup
-      if (typeof window !== 'undefined' && data?.functions && data.functions.length > 0 && !data.isOffline) {
-        try {
-          localStorage.setItem(`dashboard_week_${weekStr}`, JSON.stringify(data));
-        } catch (e) {}
+      // Ignore stale response if user navigated to another week while waiting
+      if (currentOffsetRef.current !== targetOffset) return;
+
+      if (!data.isOffline && !data.isStale) {
+        weekCacheRef.current.set(weekStr, { data, timestamp: Date.now() });
+        // Save to localStorage for resilient offline backup
+        if (typeof window !== 'undefined' && data?.functions && data.functions.length > 0) {
+          try {
+            localStorage.setItem(`dashboard_week_${weekStr}`, JSON.stringify(data));
+          } catch (e) {}
+        }
       }
 
       dispatch({ type: 'FETCH_SUCCESS', payload: data });
-      setRetryCountdown(null);
+      if (!data.isOffline && !data.isStale) {
+        setRetryCountdown(null);
+      }
       // Auto-sync current & upcoming weeks to Google Calendar in background (fire-and-forget)
-      if (state.weekOffset === 0 || state.weekOffset === 1) {
+      if ((targetOffset === 0 || targetOffset === 1) && !data.isOffline) {
         triggerAutoCalendarSync(null, false);
       }
       // Gentle idle prefetch
-      scheduleIdlePrefetch(state.weekOffset);
+      scheduleIdlePrefetch(targetOffset);
     } catch (err) {
+      // Ignore intentional aborts caused by week switching or newer manual request
+      if (err?.name === 'AbortError' && !timedOut) {
+        return;
+      }
+      if (currentOffsetRef.current !== targetOffset) return;
+
       console.error('Failed to fetch schedule:', err);
 
       // Check localStorage for offline fallback of this week
@@ -889,38 +910,51 @@ export default function Dashboard() {
         } catch (e) {}
       }
 
-      if (localFallback && (localFallback.functions?.length > 0 || state.functions.length === 0)) {
+      if (localFallback && (localFallback.functions?.length > 0 || functionsLengthRef.current === 0)) {
         dispatch({
           type: 'FETCH_SUCCESS',
           payload: {
             ...localFallback,
             isOffline: true,
             isStale: true,
-            fetchError: 'Nätverksanslutningen bröts — visar sparad vy.'
+            fetchError: timedOut
+              ? 'Tidsgräns överskreds — visar sparad vy.'
+              : 'Nätverksanslutningen bröts — visar sparad vy.'
           }
         });
       } else {
-        dispatch({ type: 'FETCH_ERROR', payload: err.message || 'Ingen nätverksanslutning' });
+        dispatch({ type: 'FETCH_ERROR', payload: err?.message || 'Ingen nätverksanslutning' });
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      if (scheduleAbortRef.current === controller) {
+        scheduleAbortRef.current = null;
+        isFetchingScheduleRef.current = false;
+        activeFetchWeekRef.current = null;
       }
     }
-  }, [state.weekOffset, state.functions.length, scheduleIdlePrefetch, triggerAutoCalendarSync]);
+  }, [state.weekOffset, scheduleIdlePrefetch, triggerAutoCalendarSync]);
 
-  // Automatic retry timer on error or offline (retries every 10 seconds)
+  // Automatic retry timer on error or offline (retries cleanly without overlapping requests)
   useEffect(() => {
     if (!state.error && !state.isOffline) {
+      retrySecondsRef.current = 10;
       const timer = setTimeout(() => setRetryCountdown(null), 0);
       return () => clearTimeout(timer);
     }
 
+    retrySecondsRef.current = 10;
     const initTimer = setTimeout(() => setRetryCountdown(10), 0);
     const timer = setInterval(() => {
-      setRetryCountdown(prev => {
-        if (prev === null || prev <= 1) {
-          fetchData(true);
-          return 10;
-        }
-        return prev - 1;
-      });
+      if (isFetchingScheduleRef.current) return;
+      retrySecondsRef.current -= 1;
+      if (retrySecondsRef.current <= 0) {
+        retrySecondsRef.current = 15;
+        setRetryCountdown(15);
+        fetchData(true, true);
+      } else {
+        setRetryCountdown(retrySecondsRef.current);
+      }
     }, 1000);
 
     return () => {
@@ -929,10 +963,10 @@ export default function Dashboard() {
     };
   }, [state.error, state.isOffline, fetchData]);
 
-  // Auto-detect browser online and offline events
+  // Auto-detect browser online/offline events and tab visibility/focus recovery
   useEffect(() => {
     const handleOffline = () => {
-      console.warn('Browser network offline detected');
+      console.warn('Browser network offline event received — verifying connection...');
       dispatch({
         type: 'SET_OFFLINE',
         payload: { isOffline: true, error: 'Ingen internetanslutning' }
@@ -941,16 +975,24 @@ export default function Dashboard() {
 
     const handleOnline = () => {
       console.log('Network online — re-fetching schedule...');
-      dispatch({ type: 'SET_OFFLINE', payload: { isOffline: false } });
-      fetchData(true);
+      fetchData(true, true);
       fetchWarehouseData(true);
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      fetchData(false, true);
     };
 
     window.addEventListener('offline', handleOffline);
     window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     return () => {
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, [fetchData, fetchWarehouseData]);
 
@@ -1047,84 +1089,60 @@ export default function Dashboard() {
     setScreensaverActive(false);
     forceSleepRef.current = false;
     resetIdleTimer();
-  }, [resetIdleTimer]);
+    fetchData(false, true);
+  }, [resetIdleTimer, fetchData]);
+
+  // Shared helper to navigate to a specific week offset cleanly
+  const navigateToWeekOffset = useCallback((targetOffset) => {
+    if (prefetchTimerRef.current) {
+      clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = null;
+    }
+
+    const prevOffset = currentOffsetRef.current;
+    currentOffsetRef.current = targetOffset;
+    const { weekStr } = getWeekDetails(targetOffset);
+    const cached = weekCacheRef.current.get(weekStr);
+
+    let weekData = (cached?.data && !cached.data.isOffline && !cached.data.isStale && (Date.now() - cached.timestamp < CLIENT_WEEK_CACHE_TTL))
+      ? cached.data
+      : null;
+
+    if (!weekData && typeof window !== 'undefined') {
+      try {
+        const stored = localStorage.getItem(`dashboard_week_${weekStr}`);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (parsed?.functions?.length > 0) {
+            // Show localStorage immediately while background sync runs, without falsely triggering the offline banner
+            weekData = { ...parsed, isOffline: false, isStale: false };
+          }
+        }
+      } catch (e) {}
+    }
+
+    dispatch({
+      type: 'NAVIGATE_WEEK',
+      payload: { offset: targetOffset, cachedData: weekData }
+    });
+
+    if (weekData) {
+      scheduleIdlePrefetch(targetOffset);
+    }
+
+    if (prevOffset === targetOffset) {
+      fetchData(true, true);
+    }
+  }, [scheduleIdlePrefetch, fetchData]);
 
   // Handle week navigation: instant switch if cached, or skeleton if loading
   const handleWeekChange = useCallback((delta) => {
-    if (prefetchTimerRef.current) {
-      clearTimeout(prefetchTimerRef.current);
-      prefetchTimerRef.current = null;
-    }
-
-    const nextOffset = currentOffsetRef.current + delta;
-    currentOffsetRef.current = nextOffset;
-    const { weekStr } = getWeekDetails(nextOffset);
-    const cached = weekCacheRef.current.get(weekStr);
-
-    let weekData = (cached?.data && (Date.now() - cached.timestamp < CLIENT_WEEK_CACHE_TTL)) ? cached.data : null;
-    if (!weekData && typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem(`dashboard_week_${weekStr}`);
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (parsed?.functions?.length > 0) {
-            weekData = { ...parsed, isOffline: true, isStale: true };
-          }
-        }
-      } catch (e) {}
-    }
-
-    if (weekData) {
-      dispatch({ 
-        type: 'NAVIGATE_WEEK', 
-        payload: { offset: nextOffset, cachedData: weekData } 
-      });
-      scheduleIdlePrefetch(nextOffset);
-    } else {
-      dispatch({ 
-        type: 'NAVIGATE_WEEK', 
-        payload: { offset: nextOffset, cachedData: null } 
-      });
-    }
-  }, [scheduleIdlePrefetch]);
+    navigateToWeekOffset(currentOffsetRef.current + delta);
+  }, [navigateToWeekOffset]);
 
   const handleResetWeek = useCallback(() => {
-    if (prefetchTimerRef.current) {
-      clearTimeout(prefetchTimerRef.current);
-      prefetchTimerRef.current = null;
-    }
-
-    const defaultOffset = getDefaultWeekOffset();
-    currentOffsetRef.current = defaultOffset;
-    const { weekStr } = getWeekDetails(defaultOffset);
-    const cached = weekCacheRef.current.get(weekStr);
-
-    let weekData = (cached?.data && (Date.now() - cached.timestamp < CLIENT_WEEK_CACHE_TTL)) ? cached.data : null;
-    if (!weekData && typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem(`dashboard_week_${weekStr}`);
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (parsed?.functions?.length > 0) {
-            weekData = { ...parsed, isOffline: true, isStale: true };
-          }
-        }
-      } catch (e) {}
-    }
-
-    if (weekData) {
-      dispatch({ 
-        type: 'NAVIGATE_WEEK', 
-        payload: { offset: defaultOffset, cachedData: weekData } 
-      });
-      scheduleIdlePrefetch(defaultOffset);
-    } else {
-      dispatch({ 
-        type: 'NAVIGATE_WEEK', 
-        payload: { offset: defaultOffset, cachedData: null } 
-      });
-    }
-  }, [scheduleIdlePrefetch]);
+    navigateToWeekOffset(getDefaultWeekOffset());
+  }, [navigateToWeekOffset]);
 
   // Handle function selection
   const handleFunctionClick = useCallback((func) => {

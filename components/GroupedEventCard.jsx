@@ -6,8 +6,22 @@ function areGroupedPropsEqual(prevProps, nextProps) {
   if (prevProps.onFunctionClick !== nextProps.onFunctionClick) return false;
   const pg = prevProps.group;
   const ng = nextProps.group;
+  if (!pg || !ng) return pg === ng;
+
+  const prevNow = prevProps.nowMs ?? undefined;
+  const nextNow = nextProps.nowMs ?? undefined;
+
+  const pFuncs = pg.functions || [];
+  const nFuncs = ng.functions || [];
+  if (pFuncs.length !== nFuncs.length) return false;
+
+  for (let i = 0; i < pFuncs.length; i++) {
+    if (isFunctionCompleted(pFuncs[i], prevNow) !== isFunctionCompleted(nFuncs[i], nextNow)) {
+      return false;
+    }
+  }
+
   if (pg === ng) return true;
-  if (!pg || !ng) return false;
 
   if (pg.groupId !== ng.groupId) return false;
   if (pg.groupName !== ng.groupName) return false;
@@ -15,10 +29,6 @@ function areGroupedPropsEqual(prevProps, nextProps) {
   if (pg.projectName !== ng.projectName) return false;
   if (pg.customerName !== ng.customerName) return false;
   if (pg.projectColor !== ng.projectColor) return false;
-
-  const pFuncs = pg.functions || [];
-  const nFuncs = ng.functions || [];
-  if (pFuncs.length !== nFuncs.length) return false;
 
   for (let i = 0; i < pFuncs.length; i++) {
     const pf = pFuncs[i];
@@ -51,7 +61,7 @@ function areGroupedPropsEqual(prevProps, nextProps) {
   return true;
 }
 
-function GroupedEventCard({ group, onFunctionClick }) {
+function GroupedEventCard({ group, onFunctionClick, nowMs }) {
   const isFirstMountRef = useRef(true);
   const prevGroupRef = useRef(group);
   const [justUpdated, setJustUpdated] = useState(false);
@@ -64,8 +74,8 @@ function GroupedEventCard({ group, onFunctionClick }) {
     }
 
     const prev = prevGroupRef.current;
-    const funcsChanged = JSON.stringify(prev?.functions?.map(f => ({ c: f.assignedCrew, s: f.statusName }))) !==
-      JSON.stringify(group?.functions?.map(f => ({ c: f.assignedCrew, s: f.statusName })));
+    const funcsChanged = JSON.stringify(prev?.functions?.map(f => ({ c: f.assignedCrew, s: f.statusName, w: f.warehouseStatus }))) !==
+      JSON.stringify(group?.functions?.map(f => ({ c: f.assignedCrew, s: f.statusName, w: f.warehouseStatus })));
 
     if (funcsChanged) {
       const updateTimer = setTimeout(() => setJustUpdated(true), 0);
@@ -89,7 +99,8 @@ function GroupedEventCard({ group, onFunctionClick }) {
   const isAllGroupAssigned = totalAssigned >= totalRequired;
 
   // Check if all functions in the group are completed
-  const isAllGroupDone = group.functions.every(f => isFunctionCompleted(f));
+  const effectiveNow = nowMs ?? undefined;
+  const isAllGroupDone = group.functions.every(f => isFunctionCompleted(f, effectiveNow));
 
   return (
     <div 
@@ -146,7 +157,7 @@ function GroupedEventCard({ group, onFunctionClick }) {
           const displayStatus = isInternalShift ? null : (func.statusName || 'Okänd');
           const projStatusClass = getStatusBadgeStyle(displayStatus);
           const warehouseInfo = !isInternalShift ? getWarehouseStatusInfo(func.warehouseStatus) : null;
-          const isDone = isFunctionCompleted(func);
+          const isDone = isFunctionCompleted(func, effectiveNow);
 
           const itemStyleClass = isDone
             ? 'opacity-70 hover:opacity-100 bg-white/[0.03] border border-white/10 hover:border-white/20'

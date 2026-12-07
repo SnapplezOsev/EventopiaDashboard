@@ -8,8 +8,13 @@ function areEventCardPropsEqual(prevProps, nextProps) {
 
   const pf = prevProps.func;
   const nf = nextProps.func;
+  if (!pf || !nf) return pf === nf;
+
+  if (isFunctionCompleted(pf, prevProps.nowMs ?? undefined) !== isFunctionCompleted(nf, nextProps.nowMs ?? undefined)) {
+    return false;
+  }
+
   if (pf === nf) return true;
-  if (!pf || !nf) return false;
 
   if (pf.id !== nf.id) return false;
   if (pf.name !== nf.name) return false;
@@ -47,7 +52,7 @@ function areEventCardPropsEqual(prevProps, nextProps) {
   return true;
 }
 
-function EventCard({ func, onClick, onCardClick }) {
+function EventCard({ func, onClick, onCardClick, nowMs }) {
   const isFirstMountRef = useRef(true);
   const prevFuncRef = useRef(func);
   const [justUpdated, setJustUpdated] = useState(false);
@@ -99,7 +104,7 @@ function EventCard({ func, onClick, onCardClick }) {
 
   const isInternalShift = !func.projectName || func.type === 'shift' || func.isInternalShift;
   const isAppointment = func.type === 'appointment' || func.type === 'google_calendar' || func.source === 'google_calendar' || String(func.id).startsWith('app-') || String(func.id).startsWith('gcal-');
-  const isDone = isFunctionCompleted(func);
+  const isDone = isFunctionCompleted(func, nowMs ?? undefined);
 
   let displayStatus = null;
   if (isAppointment || isInternalShift) {

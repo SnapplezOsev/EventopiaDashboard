@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useLayoutEffect } from 'react';
+import { useEffect, useRef, useLayoutEffect, useState } from 'react';
 import EventCard from '@/components/EventCard';
 import GroupedEventCard from '@/components/GroupedEventCard';
 
@@ -191,6 +191,16 @@ function AnimatedCardList({ children, weekStart, dayKey }) {
 export default function WeekGrid({ functions = [], weekStart, onFunctionClick, isLoading = false }) {
   const scrollContainerRef = useRef(null);
   const todayRef = useRef(null);
+  const [nowMs, setNowMs] = useState(null);
+
+  useEffect(() => {
+    const initTimer = setTimeout(() => setNowMs(Date.now()), 0);
+    const interval = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => {
+      clearTimeout(initTimer);
+      clearInterval(interval);
+    };
+  }, []);
 
   const getWeekDates = () => {
     let monday;
@@ -348,6 +358,7 @@ export default function WeekGrid({ functions = [], weekStart, onFunctionClick, i
                         <GroupedEventCard
                           group={item}
                           onFunctionClick={onFunctionClick}
+                          nowMs={nowMs}
                         />
                       </div>
                     );
@@ -358,6 +369,7 @@ export default function WeekGrid({ functions = [], weekStart, onFunctionClick, i
                         func={item.func}
                         onCardClick={onFunctionClick}
                         onClick={() => onFunctionClick(item.func)}
+                        nowMs={nowMs}
                       />
                     </div>
                   );

@@ -19,6 +19,7 @@ if (!globalThis._refDataState) {
   globalThis._refDataState = { data: null, lastFetch: 0 };
 }
 const REF_CACHE_TTL = 10 * 60 * 1000; // 10 minutes
+const REF_FORCE_COOLDOWN_MS = 60 * 1000; // Minimum 60s between forced reference refreshes to avoid retry storms
 
 async function getReferenceData(safeFetch, force = false) {
   const now = Date.now();
@@ -30,7 +31,12 @@ async function getReferenceData(safeFetch, force = false) {
     }
   }
 
-  if (!force && globalThis._refDataState.data && (now - globalThis._refDataState.lastFetch < REF_CACHE_TTL)) {
+  const hasValidRef = Boolean(
+    globalThis._refDataState.data &&
+    ((globalThis._refDataState.data.allStatuses?.length || 0) > 0 || (globalThis._refDataState.data.allProjects?.length || 0) > 0)
+  );
+  const ttl = force ? REF_FORCE_COOLDOWN_MS : REF_CACHE_TTL;
+  if (hasValidRef && (now - globalThis._refDataState.lastFetch < ttl)) {
     return globalThis._refDataState.data;
   }
   const [
@@ -114,9 +120,10 @@ export async function GET(request) {
       return NextResponse.json({ ...cached, fromCache: true });
     }
 
-    // Deduplicate in-flight schedule fetches so duplicate calls don't blast Rentman
-    if (!forceRefresh && globalThis._inFlightSchedules.has(weekStr)) {
-      const inFlight = await globalThis._inFlightSchedules.get(weekStr);
+    // Deduplicate in-flight schedule fetches (including forced refreshes) so duplicate calls don't blast Rentman
+    const inFlightKey = forceRefresh ? `${weekStr}:force` : weekStr;
+    if (globalThis._inFlightSchedules.has(inFlightKey)) {
+      const inFlight = await globalThis._inFlightSchedules.get(inFlightKey);
       return NextResponse.json(inFlight);
     }
 
@@ -127,18 +134,20 @@ export async function GET(request) {
       };
 
       let hadRentmanFetchError = false;
+      let coreFnFetchErrors = 0;
       // Safe fetch with fallback and retry so temporary network/Rentman blips don't break the dashboard
-      const safeFetch = async (path, retries = 2) => {
+      const safeFetch = async (path, retries = 2, isCore = false) => {
         try {
           const res = await fetchRentman(path);
           return res?.data || [];
         } catch (err) {
           if (retries > 0) {
             await new Promise(r => setTimeout(r, 400));
-            return safeFetch(path, retries - 1);
+            return safeFetch(path, retries - 1, isCore);
           }
           console.warn(`Safe fetch warning for ${path}:`, err.message);
           hadRentmanFetchError = true;
+          if (isCore) coreFnFetchErrors += 1;
           return [];
         }
       };
@@ -158,9 +167,9 @@ export async function GET(request) {
       allGoogleEvents
     ] = await Promise.all([
       getReferenceData(safeFetch, forceRefresh),
-      safeFetch(`/projectfunctions?planperiod_start[gte]=${weekStartStr}&planperiod_start[lte]=${weekEndStr}T23:59:59&limit=1000`),
-      safeFetch(`/projectfunctions?usageperiod_start[gte]=${weekStartStr}&usageperiod_start[lte]=${weekEndStr}T23:59:59&limit=1000`),
-      safeFetch('/projectfunctions?limit=1000&sort=-id'),
+      safeFetch(`/projectfunctions?planperiod_start[gte]=${weekStartStr}&planperiod_start[lte]=${weekEndStr}T23:59:59&limit=1000`, 2, true),
+      safeFetch(`/projectfunctions?usageperiod_start[gte]=${weekStartStr}&usageperiod_start[lte]=${weekEndStr}T23:59:59&limit=1000`, 2, true),
+      safeFetch('/projectfunctions?limit=1000&sort=-id', 2, true),
       safeFetch('/projectcrew?limit=1000&sort=-id'),
       safeFetch('/projectvehicles?limit=1000&sort=-id'),
       safeFetch('/appointments?limit=500&sort=-id'),
@@ -430,29 +439,32 @@ export async function GET(request) {
       const isReturnedLocally = Boolean(localWarehouse?.returnedSubprojects?.[spIdStr]?.returned);
       const isPackedLocally = Boolean(localWarehouse?.packedSubprojects?.[spIdStr]?.packed);
 
+      const parseEqQuantities = (raw) => {
+        if (!raw) return null;
+        try {
+          const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          if (!parsed || typeof parsed !== 'object') return null;
+          const hasAnyCount = Number(parsed['5']) > 0 || Number(parsed['4']) > 0 || Number(parsed['1004']) > 0 || Number(parsed['6']) > 0;
+          return hasAnyCount ? parsed : null;
+        } catch {
+          return null;
+        }
+      };
+
       if (isReturnedLocally) {
         warehouseStatus = 'Returnerad';
-      } else if (isPackedLocally) {
-        warehouseStatus = 'Packade';
-      } else if (subproject?.equipment_status_quantities || project?.equipment_status_quantities) {
-        try {
-          const eqRaw = subproject?.equipment_status_quantities || project?.equipment_status_quantities;
-          const q = typeof eqRaw === 'string'
-            ? JSON.parse(eqRaw)
-            : eqRaw;
-          if (q && typeof q === 'object') {
-            if (Number(q['5']) > 0) {
-              warehouseStatus = 'På plats';
-            } else if (Number(q['4']) > 0) {
-              warehouseStatus = 'Packade';
-            } else if (Number(q['1004']) > 0) {
-              warehouseStatus = 'Åter på lager / Ej checkade';
-            } else if (Number(q['6']) > 0) {
-              warehouseStatus = 'Returnerad';
-            }
+      } else {
+        const q = parseEqQuantities(subproject?.equipment_status_quantities) || parseEqQuantities(project?.equipment_status_quantities);
+        if (q) {
+          if (Number(q['5']) > 0) {
+            warehouseStatus = 'På plats';
+          } else if (Number(q['1004']) > 0) {
+            warehouseStatus = 'Åter på lager / Ej checkade';
+          } else if (Number(q['6']) > 0) {
+            warehouseStatus = 'Returnerad';
+          } else if (Number(q['4']) > 0) {
+            warehouseStatus = 'Packade';
           }
-        } catch {
-          // Ignore json parse error
         }
       }
 
@@ -464,30 +476,23 @@ export async function GET(request) {
         }
       }
 
-      if (!warehouseStatus && spRawStatus) {
-        const s = spRawStatus.toLowerCase();
-        if (s.includes('pack')) {
-          warehouseStatus = 'Packade';
-        } else if (s.includes('plats') || s.includes('location')) {
-          warehouseStatus = 'På plats';
-        } else if (s.includes('retur') || s.includes('return')) {
-          warehouseStatus = 'Returnerad';
-        } else if (s.includes('ej check') || s.includes('1004') || s.includes('åter på lager')) {
-          warehouseStatus = 'Åter på lager / Ej checkade';
-        }
+      const resolveWarehouseFromStatus = (raw) => {
+        if (!raw) return null;
+        const s = raw.toLowerCase();
+        if (s.includes('plats') || s.includes('location')) return 'På plats';
+        if (s.includes('ej check') || s.includes('1004') || s.includes('åter på lager')) return 'Åter på lager / Ej checkade';
+        if (s.includes('retur') || s.includes('return')) return 'Returnerad';
+        if (s.includes('pack')) return 'Packade';
+        return null;
+      };
+
+      if (!warehouseStatus) {
+        warehouseStatus = resolveWarehouseFromStatus(spRawStatus) || resolveWarehouseFromStatus(projRawStatus);
       }
 
-      if (!warehouseStatus && projRawStatus) {
-        const s = projRawStatus.toLowerCase();
-        if (s.includes('pack')) {
-          warehouseStatus = 'Packade';
-        } else if (s.includes('plats') || s.includes('location')) {
-          warehouseStatus = 'På plats';
-        } else if (s.includes('retur') || s.includes('return')) {
-          warehouseStatus = 'Returnerad';
-        } else if (s.includes('ej check') || s.includes('1004') || s.includes('åter på lager')) {
-          warehouseStatus = 'Åter på lager / Ej checkade';
-        }
+      // Local packed toggle acts as fallback only when Rentman hasn't progressed beyond packed
+      if (!warehouseStatus && isPackedLocally) {
+        warehouseStatus = 'Packade';
       }
 
       const isCanceled = statusName.toLowerCase().includes('cancel') || 
@@ -904,11 +909,11 @@ export async function GET(request) {
       };
     });
 
-    // Fallback to cached schedule if fetch returned 0 functions (e.g. transient Rentman lock/blip)
-    if (functions.length === 0) {
+    // Fallback to cached schedule if fetch returned 0 functions during a Rentman error
+    if (functions.length === 0 && hadRentmanFetchError) {
       const diskFallback = getLastKnownSchedule(weekStr);
       if (diskFallback && diskFallback.functions && diskFallback.functions.length > 0) {
-        console.warn(`Rentman returned 0 functions — falling back to disk cache (${diskFallback.functions.length} functions).`);
+        console.warn(`Rentman returned 0 functions during error — falling back to disk cache (${diskFallback.functions.length} functions).`);
         return {
           ...diskFallback,
           fromCache: true,
@@ -920,6 +925,7 @@ export async function GET(request) {
       }
     }
 
+    const isCoreOffline = coreFnFetchErrors >= 3;
     const currentTimestamp = new Date().toISOString();
     const result = {
       weekStart: weekStartStr,
@@ -931,11 +937,11 @@ export async function GET(request) {
       canceledFunctions,
       pendingRentmanSync,
       lastUpdated: currentTimestamp,
-      isOffline: hadRentmanFetchError,
-      fetchError: hadRentmanFetchError ? 'Viss data kunde inte uppdateras från Rentman' : null
+      isOffline: isCoreOffline,
+      fetchError: isCoreOffline ? 'Kunde inte hämta data från Rentman' : null
     };
 
-    if (functions.length > 0 && !hadRentmanFetchError) {
+    if (functions.length > 0 && !isCoreOffline) {
       // If live Google Calendar fetch had completely failed and we fell back,
       // don't overwrite long-term disk cache unless we have complete data or previously had no cache
       if (allGoogleEvents !== null || !getCachedSchedule(weekStr)) {
@@ -948,9 +954,7 @@ export async function GET(request) {
   };
 
   const fetchPromise = executeFetch();
-  if (!forceRefresh) {
-    globalThis._inFlightSchedules.set(weekStr, fetchPromise);
-  }
+  globalThis._inFlightSchedules.set(inFlightKey, fetchPromise);
 
   try {
     const data = await fetchPromise;
@@ -975,6 +979,6 @@ export async function GET(request) {
       lastUpdated: new Date().toISOString()
     }, { status: 503 });
   } finally {
-    globalThis._inFlightSchedules.delete(weekStr);
+    globalThis._inFlightSchedules.delete(inFlightKey);
   }
 }
