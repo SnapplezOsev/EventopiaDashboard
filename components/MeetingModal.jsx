@@ -86,8 +86,12 @@ export default function MeetingModal({ meeting, crew, onClose, onSave, onDelete 
     const startStr = !isNaN(startDate.getTime()) ? startDate.toISOString() : `${isoDate}T${startTime}:00Z`;
     const endStr = !isNaN(endDate.getTime()) ? endDate.toISOString() : `${isoDate}T${endTime}:00Z`;
 
+    const submitId = String(meeting?.id || '').startsWith('gcal-')
+      ? meeting.id
+      : (meeting?.realId || meeting?.id);
+
     await onSave({
-      id: meeting?.realId || meeting?.id,
+      id: submitId,
       name,
       start: startStr,
       end: endStr,

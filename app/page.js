@@ -758,6 +758,7 @@ export default function Dashboard() {
   const isSyncingCalendarRef = useRef(false);
   const isCalendarConfiguredRef = useRef(true);
   const lastCalendarSyncTimeRef = useRef(0);
+  const fetchDataRef = useRef(null);
 
   const triggerAutoCalendarSync = useCallback(async (functionsToSync = null, force = false, canceledFunctions = undefined) => {
     if (!isCalendarConfiguredRef.current && !force) return;
@@ -787,6 +788,10 @@ export default function Dashboard() {
           isCalendarConfiguredRef.current = false;
         } else if (data.success) {
           isCalendarConfiguredRef.current = true;
+          if (data.result?.rentmanUpdated > 0) {
+            weekCacheRef.current.clear();
+            fetchDataRef.current?.(true, true);
+          }
         }
       }
     } catch (e) {
@@ -978,6 +983,10 @@ export default function Dashboard() {
       }
     }
   }, [state.weekOffset, scheduleIdlePrefetch, triggerAutoCalendarSync]);
+
+  useEffect(() => {
+    fetchDataRef.current = fetchData;
+  }, [fetchData]);
 
   // Automatic retry timer on error or offline (retries cleanly without overlapping requests)
   useEffect(() => {

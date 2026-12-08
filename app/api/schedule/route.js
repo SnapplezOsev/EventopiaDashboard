@@ -696,6 +696,7 @@ export async function GET(request) {
         subprojectId: `app-${app.id}`,
         planperiod_start: appStart,
         planperiod_end: appEnd,
+        modified: app.modified || null,
         assignedCrew,
         remark: app.remark || ''
       });
@@ -718,9 +719,7 @@ export async function GET(request) {
         // Skip events synced from dashboard to Google Calendar
         const isFromDashboard = 
           item.extendedProperties?.private?.source === 'eventopia-dashboard' ||
-          item.id?.startsWith('fn') ||
-          item.id?.startsWith('grp') ||
-          item.id?.startsWith('app');
+          /^(fn|grp|app)\d/.test(item.id || '');
         if (isFromDashboard) continue;
 
         if (item.status === 'cancelled') continue;

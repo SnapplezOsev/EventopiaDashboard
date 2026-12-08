@@ -6,6 +6,7 @@ import {
   getLastSyncStatus 
 } from '@/lib/googleCalendar';
 import { getWeekDetails } from '@/lib/weekUtils';
+import { clearCachedSchedule } from '@/lib/scheduleCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -89,6 +90,10 @@ export async function POST(request) {
       timeMin: `${startDate}T00:00:00Z`,
       timeMax: `${endDate}T23:59:59Z`,
     });
+    if (result?.rentmanUpdated > 0) {
+      clearCachedSchedule();
+      globalThis._scheduleCache?.clear();
+    }
     return NextResponse.json({ 
       success: true, 
       result, 
