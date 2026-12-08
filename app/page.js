@@ -71,6 +71,17 @@ const initialState = {
   pendingRentmanSync: [],
 };
 
+function hasRentmanFunctions(funcs) {
+  return Array.isArray(funcs) && funcs.some(f =>
+    f &&
+    f.type !== 'appointment' &&
+    f.type !== 'google_calendar' &&
+    f.source !== 'google_calendar' &&
+    !String(f.id).startsWith('app-') &&
+    !String(f.id).startsWith('gcal-')
+  );
+}
+
 function dashboardReducer(state, action) {
   switch (action.type) {
     case 'FETCH_START': {
@@ -86,12 +97,24 @@ function dashboardReducer(state, action) {
       const payload = action.payload || {};
       const incomingFunctions = payload.functions || [];
       const isStaleOrOffline = Boolean(payload.isStale || payload.isOffline);
+      const incomingHasRentman = hasRentmanFunctions(incomingFunctions);
+      const stateHasRentman = hasRentmanFunctions(state.functions);
 
       // CRITICAL DATA PRESERVATION:
-      // If incoming has 0 functions but we already have functions loaded on screen,
-      // and this was an error/offline/stale fallback, NEVER wipe existing functions!
-      const shouldKeepFunctions = (incomingFunctions.length === 0 && state.functions.length > 0);
+      // Never wipe existing functions (especially Rentman cards when only Google Calendar survived)
+      // during an offline/stale/incomplete response!
+      const missingRentmanOnPartial = Boolean(payload.missingRentmanData || (isStaleOrOffline && !incomingHasRentman));
+      const shouldKeepFunctions =
+        (incomingFunctions.length === 0 && state.functions.length > 0) ||
+        (stateHasRentman && missingRentmanOnPartial);
       const finalFunctions = shouldKeepFunctions ? state.functions : incomingFunctions;
+
+      let finalLastUpdated = state.lastUpdated;
+      if (!isStaleOrOffline && !payload.missingRentmanData && !shouldKeepFunctions) {
+        finalLastUpdated = payload.lastUpdated || new Date().toISOString();
+      } else if (!shouldKeepFunctions && payload.lastUpdated && !payload.missingRentmanData) {
+        finalLastUpdated = payload.lastUpdated;
+      }
 
       return {
         ...state,
@@ -108,7 +131,7 @@ function dashboardReducer(state, action) {
         pendingRentmanSync: payload.pendingRentmanSync || state.pendingRentmanSync,
         error: isStaleOrOffline ? (payload.fetchError || 'Kunde inte nå Rentman — visar sparad data.') : null,
         isOffline: isStaleOrOffline,
-        lastUpdated: payload.lastUpdated || (isStaleOrOffline ? state.lastUpdated : new Date().toISOString()) || state.lastUpdated,
+        lastUpdated: finalLastUpdated,
       };
     }
     case 'FETCH_ERROR':
@@ -791,7 +814,7 @@ export default function Dashboard() {
         fetch(`/api/schedule?week=${nextWeekStr}`)
           .then(res => res.ok ? res.json() : null)
           .then(data => {
-            if (data?.functions && !data.isOffline && !data.isStale) {
+            if (data?.functions && !data.isOffline && !data.isStale && !data.missingRentmanData && !data.hadPartialError) {
               weekCacheRef.current.set(nextWeekStr, { data, timestamp: Date.now() });
               if (nextOffset === 1 || baseOffset === 0) {
                 setNextWeekFunctions(data.functions);
@@ -812,7 +835,7 @@ export default function Dashboard() {
           fetch(`/api/schedule?week=${prevWeekStr}`)
             .then(res => res.ok ? res.json() : null)
             .then(data => {
-              if (data?.functions && !data.isOffline && !data.isStale) {
+              if (data?.functions && !data.isOffline && !data.isStale && !data.missingRentmanData && !data.hadPartialError) {
                 weekCacheRef.current.set(prevWeekStr, { data, timestamp: Date.now() });
               }
             })
@@ -858,6 +881,16 @@ export default function Dashboard() {
       controller.abort();
     }, 25000);
 
+    const readLocalWeekFallback = () => {
+      if (typeof window === 'undefined') return null;
+      try {
+        const stored = localStorage.getItem(`dashboard_week_${weekStr}`);
+        return stored ? JSON.parse(stored) : null;
+      } catch (e) {
+        return null;
+      }
+    };
+
     dispatch({ type: 'FETCH_START', payload: { silent } });
     try {
       const res = await fetch(`/api/schedule?week=${weekStr}${forceRefresh ? '&refresh=true' : ''}`, {
@@ -870,7 +903,28 @@ export default function Dashboard() {
       // Ignore stale response if user navigated to another week while waiting
       if (currentOffsetRef.current !== targetOffset) return;
 
-      if (!data.isOffline && !data.isStale) {
+      const isIncompleteOffline = Boolean(
+        (data.isOffline || data.isStale || data.missingRentmanData) &&
+        (!hasRentmanFunctions(data.functions) || data.missingRentmanData)
+      );
+
+      if (isIncompleteOffline) {
+        const localFallback = readLocalWeekFallback();
+        if (localFallback && hasRentmanFunctions(localFallback.functions)) {
+          dispatch({
+            type: 'FETCH_SUCCESS',
+            payload: {
+              ...localFallback,
+              isOffline: true,
+              isStale: true,
+              fetchError: data.fetchError || 'Kunde inte nå Rentman — visar sparad vy.'
+            }
+          });
+          return;
+        }
+      }
+
+      if (!data.isOffline && !data.isStale && !data.missingRentmanData && !data.hadPartialError) {
         weekCacheRef.current.set(weekStr, { data, timestamp: Date.now() });
         // Save to localStorage for resilient offline backup
         if (typeof window !== 'undefined' && data?.functions && data.functions.length > 0) {
@@ -899,17 +953,7 @@ export default function Dashboard() {
 
       console.error('Failed to fetch schedule:', err);
 
-      // Check localStorage for offline fallback of this week
-      let localFallback = null;
-      if (typeof window !== 'undefined') {
-        try {
-          const stored = localStorage.getItem(`dashboard_week_${weekStr}`);
-          if (stored) {
-            localFallback = JSON.parse(stored);
-          }
-        } catch (e) {}
-      }
-
+      const localFallback = readLocalWeekFallback();
       if (localFallback && (localFallback.functions?.length > 0 || functionsLengthRef.current === 0)) {
         dispatch({
           type: 'FETCH_SUCCESS',

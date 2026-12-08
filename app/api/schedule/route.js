@@ -135,19 +135,21 @@ export async function GET(request) {
 
       let hadRentmanFetchError = false;
       let coreFnFetchErrors = 0;
+      let crewFetchError = false;
       // Safe fetch with fallback and retry so temporary network/Rentman blips don't break the dashboard
-      const safeFetch = async (path, retries = 2, isCore = false) => {
+      const safeFetch = async (path, retries = 2, kind = 'secondary') => {
         try {
           const res = await fetchRentman(path);
           return res?.data || [];
         } catch (err) {
           if (retries > 0) {
             await new Promise(r => setTimeout(r, 400));
-            return safeFetch(path, retries - 1, isCore);
+            return safeFetch(path, retries - 1, kind);
           }
           console.warn(`Safe fetch warning for ${path}:`, err.message);
           hadRentmanFetchError = true;
-          if (isCore) coreFnFetchErrors += 1;
+          if (kind === 'core') coreFnFetchErrors += 1;
+          if (kind === 'crew') crewFetchError = true;
           return [];
         }
       };
@@ -167,10 +169,10 @@ export async function GET(request) {
       allGoogleEvents
     ] = await Promise.all([
       getReferenceData(safeFetch, forceRefresh),
-      safeFetch(`/projectfunctions?planperiod_start[gte]=${weekStartStr}&planperiod_start[lte]=${weekEndStr}T23:59:59&limit=1000`, 2, true),
-      safeFetch(`/projectfunctions?usageperiod_start[gte]=${weekStartStr}&usageperiod_start[lte]=${weekEndStr}T23:59:59&limit=1000`, 2, true),
-      safeFetch('/projectfunctions?limit=1000&sort=-id', 2, true),
-      safeFetch('/projectcrew?limit=1000&sort=-id'),
+      safeFetch(`/projectfunctions?planperiod_start[gte]=${weekStartStr}&planperiod_start[lte]=${weekEndStr}T23:59:59&limit=1000`, 2, 'core'),
+      safeFetch(`/projectfunctions?usageperiod_start[gte]=${weekStartStr}&usageperiod_start[lte]=${weekEndStr}T23:59:59&limit=1000`, 2, 'core'),
+      safeFetch('/projectfunctions?limit=1000&sort=-id', 2, 'core'),
+      safeFetch('/projectcrew?limit=1000&sort=-id', 2, 'crew'),
       safeFetch('/projectvehicles?limit=1000&sort=-id'),
       safeFetch('/appointments?limit=500&sort=-id'),
       safeFetch('/appointmentcrew?limit=500&sort=-id'),
@@ -205,20 +207,29 @@ export async function GET(request) {
     }
     const allProjFunctions = Array.from(projFunctionsMap.values());
 
-    // Fallback: If Rentman project functions failed to fetch during network glitch or rate limiting,
-    // and we have zero project functions, immediately fall back to the last known saved schedule!
-    if (allProjFunctions.length === 0 && hadRentmanFetchError) {
+    const getServerFallback = (reason = 'Kunde inte ansluta till Rentman — visar sparad data.') => {
+      const memCached = scheduleCache.get(cacheKey)?.data;
       const diskFallback = getLastKnownSchedule(weekStr);
-      if (diskFallback && diskFallback.functions && diskFallback.functions.length > 0) {
-        console.warn(`Rentman functions failed to fetch — serving last known schedule (${diskFallback.functions.length} functions).`);
-        return {
-          ...diskFallback,
-          fromCache: true,
-          isStale: true,
-          isOffline: true,
-          fetchError: 'Kunde inte ansluta till Rentman — visar sparad data.',
-          lastUpdated: diskFallback.lastUpdated || new Date(Date.now() - (diskFallback.cacheAge || 0)).toISOString()
-        };
+      const fallback = (diskFallback?.functions?.length > 0 ? diskFallback : null)
+        || (memCached?.functions?.length > 0 ? memCached : null);
+      if (!fallback) return null;
+      return {
+        ...fallback,
+        fromCache: true,
+        isStale: true,
+        isOffline: true,
+        fetchError: reason,
+        lastUpdated: fallback.lastUpdated || new Date(Date.now() - (fallback.cacheAge || 0)).toISOString()
+      };
+    };
+
+    // Fallback: If Rentman project functions failed to fetch during network glitch or rate limiting,
+    // and we have zero project functions (or >= 2 core queries failed), immediately fall back to last known schedule!
+    if ((allProjFunctions.length === 0 && hadRentmanFetchError) || coreFnFetchErrors >= 2) {
+      const fallback = getServerFallback('Kunde inte ansluta till Rentman — visar sparad data.');
+      if (fallback) {
+        console.warn(`Rentman functions failed (errors=${coreFnFetchErrors}, count=${allProjFunctions.length}) — serving last known schedule (${fallback.functions.length} functions).`);
+        return fallback;
       }
     }
 
@@ -909,23 +920,25 @@ export async function GET(request) {
       };
     });
 
-    // Fallback to cached schedule if fetch returned 0 functions during a Rentman error
-    if (functions.length === 0 && hadRentmanFetchError) {
-      const diskFallback = getLastKnownSchedule(weekStr);
-      if (diskFallback && diskFallback.functions && diskFallback.functions.length > 0) {
-        console.warn(`Rentman returned 0 functions during error — falling back to disk cache (${diskFallback.functions.length} functions).`);
-        return {
-          ...diskFallback,
-          fromCache: true,
-          isStale: true,
-          isOffline: true,
-          fetchError: 'Ingen anslutning till Rentman — visar sparad data.',
-          lastUpdated: diskFallback.lastUpdated || new Date(Date.now() - (diskFallback.cacheAge || 0)).toISOString()
-        };
+    const rentmanFunctionCount = functions.filter(
+      f => f && f.type !== 'appointment' && f.source !== 'google_calendar'
+    ).length;
+
+    const rentmanCoreIncomplete =
+      coreFnFetchErrors > 0 ||
+      (rentmanFunctionCount === 0 && hadRentmanFetchError);
+
+    // Fallback to cached schedule if Rentman functions are missing/incomplete during an error
+    // (even if Google Calendar or Appointments still returned events!)
+    if (rentmanCoreIncomplete && (rentmanFunctionCount === 0 || coreFnFetchErrors >= 2)) {
+      const fallback = getServerFallback('Ingen anslutning till Rentman — visar sparad data.');
+      if (fallback) {
+        console.warn(`Rentman data incomplete (errors=${coreFnFetchErrors}, rentmanCount=${rentmanFunctionCount}) — falling back to saved schedule (${fallback.functions.length} functions).`);
+        return fallback;
       }
     }
 
-    const isCoreOffline = coreFnFetchErrors >= 3;
+    const isCoreOffline = rentmanCoreIncomplete && (rentmanFunctionCount === 0 || coreFnFetchErrors >= 2);
     const currentTimestamp = new Date().toISOString();
     const result = {
       weekStart: weekStartStr,
@@ -936,12 +949,15 @@ export async function GET(request) {
       unscheduledFunctions,
       canceledFunctions,
       pendingRentmanSync,
-      lastUpdated: currentTimestamp,
+      // Never stamp a fresh "lastUpdated" time if Rentman core data failed or is missing
+      lastUpdated: isCoreOffline ? null : currentTimestamp,
       isOffline: isCoreOffline,
+      missingRentmanData: rentmanCoreIncomplete && rentmanFunctionCount === 0,
+      hadPartialError: hadRentmanFetchError || crewFetchError,
       fetchError: isCoreOffline ? 'Kunde inte hämta data från Rentman' : null
     };
 
-    if (functions.length > 0 && !isCoreOffline) {
+    if (functions.length > 0 && !isCoreOffline && !crewFetchError && coreFnFetchErrors === 0) {
       // If live Google Calendar fetch had completely failed and we fell back,
       // don't overwrite long-term disk cache unless we have complete data or previously had no cache
       if (allGoogleEvents !== null || !getCachedSchedule(weekStr)) {
