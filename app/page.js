@@ -3,6 +3,7 @@
 import { useState, useEffect, useReducer, useCallback, useMemo, useRef } from 'react';
 import Header from '@/components/Header';
 import WeekGrid from '@/components/WeekGrid';
+import WhiteboardView from '@/components/WhiteboardView';
 import TaskSidebar from '@/components/TaskSidebar';
 import AssignmentModal from '@/components/AssignmentModal';
 import TaskModal from '@/components/TaskModal';
@@ -287,6 +288,40 @@ function shouldShowScreensaver(settings) {
 // Cache TTL for client-side week data
 const CLIENT_WEEK_CACHE_TTL = 45 * 1000; // 45 seconds (ensures fresh calendar & Rentman updates)
 
+// Helper: ISO week string for any local Date
+function getIsoWeekStrForDate(date) {
+  const utc = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const dayNum = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  const weekNum = Math.ceil((((utc - yearStart) / 86400000) + 1) / 7);
+  const year = utc.getUTCFullYear();
+  return `${year}-W${String(weekNum).padStart(2, '0')}`;
+}
+
+// Helper: Compute ordered unique ISO week strings covering a rolling day range
+function getRequiredWeekStrings(startOffsetDays, weeksForward) {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const start = new Date(today);
+  start.setDate(today.getDate() + startOffsetDays);
+  const end = new Date(today);
+  end.setDate(today.getDate() + weeksForward * 7 - 1);
+
+  const seen = new Set();
+  const result = [];
+  const cursor = new Date(start);
+  while (cursor <= end) {
+    const wk = getIsoWeekStrForDate(cursor);
+    if (!seen.has(wk)) {
+      seen.add(wk);
+      result.push(wk);
+    }
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return result;
+}
+
 // --- Main Dashboard Component ---
 export default function Dashboard() {
   const [state, dispatch] = useReducer(dashboardReducer, initialState);
@@ -297,6 +332,11 @@ export default function Dashboard() {
   const [editingMeeting, setEditingMeeting] = useState(null);
   const [retryCountdown, setRetryCountdown] = useState(null);
   const [currentView, setCurrentView] = useState('office'); // 'office' | 'warehouse'
+  const [officeMode, setOfficeMode] = useState('cards'); // 'cards' | 'whiteboard'
+  const [wbStartOffsetDays, setWbStartOffsetDays] = useState(0);
+  const [wbWeeksForward, setWbWeeksForward] = useState(3);
+  const [rollingWeeksFunctions, setRollingWeeksFunctions] = useState({});
+  const [rollingLoadingWeeks, setRollingLoadingWeeks] = useState([]);
   const [warehouseData, setWarehouseData] = useState(null);
   const [isWarehouseLoading, setIsWarehouseLoading] = useState(false);
   const [warehouseError, setWarehouseError] = useState(null);
@@ -326,7 +366,8 @@ export default function Dashboard() {
     endTime: '19:00',
     wakeDuration: 2,
     showUnscheduledInGrid: false,
-    defaultView: 'office'
+    defaultView: 'office',
+    defaultOfficeMode: 'cards'
   });
   const screensaverTimerRef = useRef(null);
   const wakeTimeoutRef = useRef(null);
@@ -631,7 +672,9 @@ export default function Dashboard() {
   const isNotOnDefaultOverview = Boolean(
     isAnyModalOpen ||
     state.weekOffset !== getDefaultWeekOffset() ||
-    currentView !== (settings?.defaultView || 'office')
+    currentView !== (settings?.defaultView || 'office') ||
+    officeMode !== (settings?.defaultOfficeMode || 'cards') ||
+    (officeMode === 'whiteboard' && (wbStartOffsetDays !== 0 || wbWeeksForward !== 3))
   );
 
   const resetOverviewIdleTimer = useCallback(() => {
@@ -660,24 +703,36 @@ export default function Dashboard() {
           dispatch({ type: 'RESET_WEEK' });
         }
 
-        // 3. Return to default view (e.g. office)
+        // 3. Return to default view (e.g. office) and default office layout
         const defView = settings?.defaultView || 'office';
         if (currentView !== defView) {
           setCurrentView(defView);
         }
+        const defOfficeMode = settings?.defaultOfficeMode || 'cards';
+        if (officeMode !== defOfficeMode) {
+          setOfficeMode(defOfficeMode);
+        }
+        if (wbStartOffsetDays !== 0) setWbStartOffsetDays(0);
+        if (wbWeeksForward !== 3) setWbWeeksForward(3);
 
-        // 4. Reset WeekGrid horizontal scroll to today
+        // 4. Reset WeekGrid / Whiteboard scroll to today
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('reset-week-scroll'));
+          window.dispatchEvent(new CustomEvent('reset-whiteboard-scroll'));
         }
       }, 60 * 1000); // 1 minute of inactivity
     }
-  }, [isNotOnDefaultOverview, screensaverActive, state.weekOffset, currentView, settings?.defaultView]);
+  }, [isNotOnDefaultOverview, screensaverActive, state.weekOffset, currentView, officeMode, wbStartOffsetDays, wbWeeksForward, settings?.defaultView, settings?.defaultOfficeMode]);
 
   useEffect(() => {
     resetOverviewIdleTimer();
 
+    let lastActivityReset = 0;
     const onUserActivity = () => {
+      const now = Date.now();
+      // Throttle timer resets so high-frequency mousemove/scroll events stay zero-overhead
+      if (now - lastActivityReset < 500) return;
+      lastActivityReset = now;
       resetOverviewIdleTimer();
     };
 
@@ -685,14 +740,16 @@ export default function Dashboard() {
     window.addEventListener('mousemove', onUserActivity, { passive: true });
     window.addEventListener('touchstart', onUserActivity, { passive: true });
     window.addEventListener('keydown', onUserActivity, { passive: true });
-    window.addEventListener('scroll', onUserActivity, { passive: true });
+    window.addEventListener('wheel', onUserActivity, { passive: true });
+    window.addEventListener('scroll', onUserActivity, { passive: true, capture: true });
 
     return () => {
       window.removeEventListener('pointerdown', onUserActivity);
       window.removeEventListener('mousemove', onUserActivity);
       window.removeEventListener('touchstart', onUserActivity);
       window.removeEventListener('keydown', onUserActivity);
-      window.removeEventListener('scroll', onUserActivity);
+      window.removeEventListener('wheel', onUserActivity);
+      window.removeEventListener('scroll', onUserActivity, { capture: true });
       if (overviewIdleTimerRef.current) {
         clearTimeout(overviewIdleTimerRef.current);
         overviewIdleTimerRef.current = null;
@@ -710,6 +767,9 @@ export default function Dashboard() {
           if (parsed.defaultView && (parsed.defaultView === 'office' || parsed.defaultView === 'warehouse')) {
             setCurrentView(parsed.defaultView);
           }
+          if (parsed.defaultOfficeMode && (parsed.defaultOfficeMode === 'cards' || parsed.defaultOfficeMode === 'whiteboard')) {
+            setOfficeMode(parsed.defaultOfficeMode);
+          }
         }, 0);
         return () => clearTimeout(timer);
       } catch(e) {}
@@ -722,13 +782,16 @@ export default function Dashboard() {
     if (newSettings.defaultView && newSettings.defaultView !== currentView) {
       setCurrentView(newSettings.defaultView);
     }
+    if (newSettings.defaultOfficeMode && newSettings.defaultOfficeMode !== officeMode) {
+      setOfficeMode(newSettings.defaultOfficeMode);
+    }
     setIsSettingsModalOpen(false);
     if (wakeTimeoutRef.current) {
       clearTimeout(wakeTimeoutRef.current);
       wakeTimeoutRef.current = null;
     }
     resetIdleTimer();
-  }, [resetIdleTimer, currentView]);
+  }, [resetIdleTimer, currentView, officeMode]);
 
   const handleToggleUnscheduledInGrid = useCallback(() => {
     setSettings(prev => {
@@ -740,6 +803,11 @@ export default function Dashboard() {
 
   // Cache of fetched weeks: weekStr -> { data, timestamp }
   const weekCacheRef = useRef(new Map());
+  const rollingInFlightRef = useRef(new Set());
+  const rollingWeeksFunctionsRef = useRef({});
+  useEffect(() => {
+    rollingWeeksFunctionsRef.current = rollingWeeksFunctions;
+  }, [rollingWeeksFunctions]);
   const currentOffsetRef = useRef(state.weekOffset);
   useEffect(() => {
     currentOffsetRef.current = state.weekOffset;
@@ -1084,6 +1152,149 @@ export default function Dashboard() {
     return () => clearInterval(interval);
   }, [screensaverActive]);
 
+  // --- Rolling Multi-Week Fetch for Whiteboard View ---
+  const requiredRollingWeeks = useMemo(
+    () => getRequiredWeekStrings(wbStartOffsetDays, wbWeeksForward),
+    [wbStartOffsetDays, wbWeeksForward]
+  );
+
+  const fetchRollingWeeks = useCallback(async (weekStrs, forceRefresh = false) => {
+    if (!Array.isArray(weekStrs) || weekStrs.length === 0) return;
+
+    const hydratedUpdates = {};
+    const weeksToFetch = [];
+
+    for (const wk of weekStrs) {
+      const cached = weekCacheRef.current.get(wk);
+      const isFresh = Boolean(
+        cached?.data &&
+        !cached.data.isOffline &&
+        !cached.data.isStale &&
+        (Date.now() - cached.timestamp < CLIENT_WEEK_CACHE_TTL)
+      );
+
+      if (!forceRefresh && isFresh) {
+        if (!rollingWeeksFunctionsRef.current[wk]) {
+          hydratedUpdates[wk] = cached.data.functions || [];
+        }
+        continue;
+      }
+
+      // Immediately hydrate from localStorage fallback if we don't have in-memory rows yet
+      if (!rollingWeeksFunctionsRef.current[wk] && typeof window !== 'undefined') {
+        try {
+          const stored = localStorage.getItem(`dashboard_week_${wk}`);
+          if (stored) {
+            const parsed = JSON.parse(stored);
+            if (Array.isArray(parsed?.functions) && parsed.functions.length > 0) {
+              hydratedUpdates[wk] = parsed.functions;
+            }
+          }
+        } catch (e) {}
+      }
+
+      if (!rollingInFlightRef.current.has(wk)) {
+        weeksToFetch.push(wk);
+      }
+    }
+
+    if (Object.keys(hydratedUpdates).length > 0) {
+      setRollingWeeksFunctions((prev) => ({ ...prev, ...hydratedUpdates }));
+    }
+
+    if (weeksToFetch.length === 0) return;
+
+    const loadingNow = weeksToFetch.filter(
+      (wk) => !rollingWeeksFunctionsRef.current[wk] && !hydratedUpdates[wk]
+    );
+    if (loadingNow.length > 0) {
+      setRollingLoadingWeeks((prev) => Array.from(new Set([...prev, ...loadingNow])));
+    }
+
+    // Fetch with concurrency limit of 2 so Rentman API is never saturated
+    const fetchOneWeek = async (wk) => {
+      rollingInFlightRef.current.add(wk);
+      try {
+        const res = await fetch(`/api/schedule?week=${wk}${forceRefresh ? '&refresh=true' : ''}`, {
+          cache: 'no-store'
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        const incomingFunctions = Array.isArray(data?.functions) ? data.functions : [];
+        const isIncomplete = Boolean(
+          (data.isOffline || data.isStale || data.missingRentmanData) &&
+          (!hasRentmanFunctions(incomingFunctions) || data.missingRentmanData)
+        );
+
+        if (!isIncomplete && incomingFunctions.length >= 0) {
+          if (!data.isOffline && !data.isStale && !data.missingRentmanData && !data.hadPartialError) {
+            weekCacheRef.current.set(wk, { data, timestamp: Date.now() });
+            if (typeof window !== 'undefined' && incomingFunctions.length > 0) {
+              try {
+                localStorage.setItem(`dashboard_week_${wk}`, JSON.stringify(data));
+              } catch (e) {}
+            }
+          }
+          setRollingWeeksFunctions((prev) => {
+            const prevList = prev[wk];
+            if (incomingFunctions.length === 0 && prevList && prevList.length > 0 && (data.isOffline || data.isStale)) {
+              return prev;
+            }
+            return { ...prev, [wk]: incomingFunctions };
+          });
+        }
+      } catch (err) {
+        console.warn(`Failed to fetch rolling week ${wk}:`, err?.message);
+      } finally {
+        rollingInFlightRef.current.delete(wk);
+        setRollingLoadingWeeks((prev) => prev.filter((item) => item !== wk));
+      }
+    };
+
+    const queue = [...weeksToFetch];
+    const workerCount = Math.min(2, queue.length);
+    await Promise.all(
+      Array.from({ length: workerCount }).map(async () => {
+        while (queue.length > 0) {
+          const nextWk = queue.shift();
+          if (nextWk) await fetchOneWeek(nextWk);
+        }
+      })
+    );
+  }, []);
+
+  // Load rolling weeks whenever Whiteboard view is active or its date range expands
+  useEffect(() => {
+    if (currentView !== 'office' || officeMode !== 'whiteboard') return;
+    const timer = setTimeout(() => {
+      fetchRollingWeeks(requiredRollingWeeks, false);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [currentView, officeMode, requiredRollingWeeks, fetchRollingWeeks]);
+
+  const handleLoadEarlierDays = useCallback(() => {
+    setWbStartOffsetDays((prev) => {
+      if (prev === 0) {
+        const todayIsoDay = new Date().getDay() || 7; // 1=Mon ... 7=Sun
+        if (todayIsoDay > 1) {
+          return -(todayIsoDay - 1);
+        }
+        return -7;
+      }
+      return prev - 7;
+    });
+  }, []);
+
+  const handleLoadMoreWeeks = useCallback(() => {
+    setWbWeeksForward((prev) => Math.min(16, prev + 2));
+  }, []);
+
+  const handleResetWhiteboardRange = useCallback(() => {
+    setWbStartOffsetDays(0);
+    setWbWeeksForward(3);
+  }, []);
+
   // Initial fetch + adaptive interval
   useEffect(() => {
     const initTimer = setTimeout(() => {
@@ -1095,6 +1306,9 @@ export default function Dashboard() {
       const interval = getRefreshInterval();
       intervalId = setInterval(() => {
         fetchData(true, true);
+        if (currentView === 'office' && officeMode === 'whiteboard') {
+          fetchRollingWeeks(requiredRollingWeeks, true);
+        }
         // Recalculate interval in case time-of-day changed
         clearInterval(intervalId);
         setupInterval();
@@ -1106,7 +1320,7 @@ export default function Dashboard() {
       clearTimeout(initTimer);
       clearInterval(intervalId);
     };
-  }, [fetchData]);
+  }, [fetchData, currentView, officeMode, requiredRollingWeeks, fetchRollingWeeks]);
 
   // Periodic screensaver schedule check (every 1 minute)
   useEffect(() => {
@@ -1310,12 +1524,15 @@ export default function Dashboard() {
       setEditingMeeting(null);
       weekCacheRef.current.clear();
       await fetchData(true);
+      if (officeMode === 'whiteboard') {
+        fetchRollingWeeks(requiredRollingWeeks, true);
+      }
       triggerAutoCalendarSync(null, true);
     } catch (err) {
       console.error(err);
       alert(`Misslyckades att ${meetingData.id ? 'ändra' : 'boka'} mötet: ${err.message}`);
     }
-  }, [fetchData, triggerAutoCalendarSync]);
+  }, [fetchData, triggerAutoCalendarSync, officeMode, fetchRollingWeeks, requiredRollingWeeks]);
 
   const handleDeleteMeeting = useCallback(async (meetingId) => {
     try {
@@ -1328,12 +1545,15 @@ export default function Dashboard() {
       setEditingMeeting(null);
       weekCacheRef.current.clear();
       await fetchData(true);
+      if (officeMode === 'whiteboard') {
+        fetchRollingWeeks(requiredRollingWeeks, true);
+      }
       triggerAutoCalendarSync(null, true);
     } catch (err) {
       console.error(err);
       alert('Misslyckades att ta bort mötet.');
     }
-  }, [fetchData, triggerAutoCalendarSync]);
+  }, [fetchData, triggerAutoCalendarSync, officeMode, fetchRollingWeeks, requiredRollingWeeks]);
 
   // Handle crew assignment
   const handleAssign = useCallback(async (crewId) => {
@@ -1345,15 +1565,39 @@ export default function Dashboard() {
 
     // Optimistic update with temp ID
     const tempId = `temp-${Date.now()}`;
+    const optimisticCrewEntry = {
+      projectCrewId: tempId,
+      crewId,
+      name: crewMember.name,
+      source: 'local',
+      category: crewMember.folderId === 40 ? 'internal' : 'freelancer',
+    };
     dispatch({
       type: 'OPTIMISTIC_ASSIGN',
       payload: {
         functionId: state.selectedFunction.id,
         crewId,
         crewName: crewMember.name,
-        crewCategory: crewMember.folderId === 40 ? 'internal' : 'freelancer',
+        crewCategory: optimisticCrewEntry.category,
         projectCrewId: tempId,
       },
+    });
+    setRollingWeeksFunctions((prev) => {
+      const next = {};
+      let changed = false;
+      for (const [wk, list] of Object.entries(prev)) {
+        if (Array.isArray(list) && list.some((f) => f.id === state.selectedFunction.id)) {
+          changed = true;
+          next[wk] = list.map((f) =>
+            f.id === state.selectedFunction.id
+              ? { ...f, assignedCrew: [...(f.assignedCrew || []), optimisticCrewEntry] }
+              : f
+          );
+        } else {
+          next[wk] = list;
+        }
+      }
+      return changed ? next : prev;
     });
 
     try {
@@ -1376,18 +1620,40 @@ export default function Dashboard() {
       // Refresh to get real IDs
       weekCacheRef.current.clear();
       await fetchData(true);
+      if (officeMode === 'whiteboard') {
+        fetchRollingWeeks(requiredRollingWeeks, true);
+      }
       triggerAutoCalendarSync(null, true);
     } catch (err) {
       console.error('Failed to assign crew:', err);
       fetchData(true); // Revert optimistic update
+      if (officeMode === 'whiteboard') {
+        fetchRollingWeeks(requiredRollingWeeks, true);
+      }
     }
-  }, [state.selectedFunction, state.crew, fetchData, triggerAutoCalendarSync]);
+  }, [state.selectedFunction, state.crew, fetchData, triggerAutoCalendarSync, officeMode, fetchRollingWeeks, requiredRollingWeeks]);
 
   // Handle crew unassignment
   const handleUnassign = useCallback(async (projectCrewId, isAppointment = false, functionId = null, crewId = null) => {
     dispatch({
       type: 'OPTIMISTIC_UNASSIGN',
       payload: { projectCrewId },
+    });
+    setRollingWeeksFunctions((prev) => {
+      const next = {};
+      let changed = false;
+      for (const [wk, list] of Object.entries(prev)) {
+        if (Array.isArray(list) && list.some((f) => f.assignedCrew?.some((c) => c.projectCrewId === projectCrewId))) {
+          changed = true;
+          next[wk] = list.map((f) => ({
+            ...f,
+            assignedCrew: (f.assignedCrew || []).filter((c) => c.projectCrewId !== projectCrewId),
+          }));
+        } else {
+          next[wk] = list;
+        }
+      }
+      return changed ? next : prev;
     });
 
     try {
@@ -1404,12 +1670,18 @@ export default function Dashboard() {
       if (!res.ok) throw new Error('Unassignment failed');
       weekCacheRef.current.clear();
       await fetchData(true);
+      if (officeMode === 'whiteboard') {
+        fetchRollingWeeks(requiredRollingWeeks, true);
+      }
       triggerAutoCalendarSync(null, true);
     } catch (err) {
       console.error('Failed to unassign crew:', err);
       fetchData(true); // Revert
+      if (officeMode === 'whiteboard') {
+        fetchRollingWeeks(requiredRollingWeeks, true);
+      }
     }
-  }, [state.selectedFunction, fetchData, triggerAutoCalendarSync]);
+  }, [state.selectedFunction, fetchData, triggerAutoCalendarSync, officeMode, fetchRollingWeeks, requiredRollingWeeks]);
 
   // Count events for tomorrow (screensaver display)
   const tomorrowEventCount = useMemo(() => {
@@ -1453,12 +1725,40 @@ export default function Dashboard() {
     });
   }, [state.functions, settings?.showUnscheduledInGrid]);
 
+  // Combined deduplicated functions across all rolling weeks for Whiteboard view
+  const whiteboardFunctions = useMemo(() => {
+    const showUnscheduled = Boolean(settings?.showUnscheduledInGrid);
+    const seen = new Map();
+
+    for (const wk of requiredRollingWeeks) {
+      const sourceList =
+        wk === currentWeekInfo.weekStr && state.functions.length > 0
+          ? state.functions
+          : (rollingWeeksFunctions[wk] || []);
+
+      for (const f of sourceList) {
+        if (!f || !f.id) continue;
+        if (f.isUnscheduled && !(showUnscheduled && Boolean(f.hasIntervalDuration))) {
+          continue;
+        }
+        // Prefer the active week's live state if duplicate across week boundaries
+        if (!seen.has(f.id) || wk === currentWeekInfo.weekStr) {
+          seen.set(f.id, f);
+        }
+      }
+    }
+
+    return Array.from(seen.values());
+  }, [requiredRollingWeeks, rollingWeeksFunctions, state.functions, currentWeekInfo.weekStr, settings?.showUnscheduledInGrid]);
+
   return (
     <div className="h-screen w-screen overflow-hidden p-4 flex flex-col gap-3">
       {/* Header */}
       <Header
         currentView={currentView}
         onViewChange={setCurrentView}
+        officeMode={officeMode}
+        onOfficeModeChange={setOfficeMode}
         warehouseAlertCount={
           (warehouseData?.stats?.toPackTodayCount || 0) +
           (warehouseData?.stats?.returnsOverdueCount || 0) +
@@ -1468,7 +1768,7 @@ export default function Dashboard() {
         onWeekChange={handleWeekChange}
         onResetWeek={handleResetWeek}
         isCurrentWeek={state.weekOffset === getDefaultWeekOffset()}
-        isWeekLoading={state.isLoading || state.isBackgroundSyncing}
+        isWeekLoading={state.isLoading || state.isBackgroundSyncing || (officeMode === 'whiteboard' && rollingLoadingWeeks.length > 0)}
         onCreateMeeting={() => setIsMeetingModalOpen(true)}
         pendingSyncCount={state.pendingRentmanSync?.length || 0}
         onOpenSyncModal={() => setIsSyncModalOpen(true)}
@@ -1520,6 +1820,9 @@ export default function Dashboard() {
               onClick={() => {
                 fetchData(true);
                 if (currentView === 'warehouse') fetchWarehouseData(true);
+                if (currentView === 'office' && officeMode === 'whiteboard') {
+                  fetchRollingWeeks(requiredRollingWeeks, true);
+                }
               }}
               className="px-4 py-1.5 bg-red-600 hover:bg-red-500 active:scale-95 text-white font-bold rounded-xl text-xs transition-all shadow-md flex items-center gap-1.5 cursor-pointer"
             >
@@ -1558,6 +1861,18 @@ export default function Dashboard() {
                   </button>
                 </div>
               </div>
+            ) : officeMode === 'whiteboard' ? (
+              <WhiteboardView
+                functions={whiteboardFunctions}
+                startOffsetDays={wbStartOffsetDays}
+                weeksForward={wbWeeksForward}
+                loadingWeekStrs={rollingLoadingWeeks}
+                onLoadEarlier={handleLoadEarlierDays}
+                onLoadMore={handleLoadMoreWeeks}
+                onResetRange={handleResetWhiteboardRange}
+                onFunctionClick={handleFunctionClick}
+                isInitialLoading={state.isLoading && whiteboardFunctions.length === 0}
+              />
             ) : (
               <WeekGrid
                 functions={gridFunctions}

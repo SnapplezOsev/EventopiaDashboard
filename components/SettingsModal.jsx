@@ -6,6 +6,7 @@ export default function SettingsModal({ onClose, onSave, currentSettings }) {
 
   // View & General Settings
   const [defaultView, setDefaultView] = useState(currentSettings?.defaultView || 'office');
+  const [defaultOfficeMode, setDefaultOfficeMode] = useState(currentSettings?.defaultOfficeMode || 'cards');
   const [showUnscheduledInGrid, setShowUnscheduledInGrid] = useState(Boolean(currentSettings?.showUnscheduledInGrid));
 
   // Screensaver Settings
@@ -230,7 +231,8 @@ export default function SettingsModal({ onClose, onSave, currentSettings }) {
       endTime,
       wakeDuration: Number(wakeDuration),
       showUnscheduledInGrid,
-      defaultView
+      defaultView,
+      defaultOfficeMode
     });
   };
 
@@ -417,6 +419,54 @@ export default function SettingsModal({ onClose, onSave, currentSettings }) {
                         Aktiv standardvy på denna skärm
                       </div>
                     )}
+                  </div>
+                </div>
+
+                {/* Kontorsvy: Standardlayout (Kortvy vs Whiteboard) */}
+                <div className="pt-4 border-t border-white/10 space-y-3">
+                  <h4 className="text-sm font-bold text-white">
+                    Standardlayout i Kontorsvyn
+                  </h4>
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setDefaultOfficeMode('cards')}
+                      className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                        defaultOfficeMode === 'cards'
+                          ? 'bg-blue-600/20 border-blue-500 text-white'
+                          : 'bg-white/[0.03] border-white/10 text-white/70 hover:border-white/20'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-xs font-bold">Kortvy (7-dagars kolumner)</span>
+                        {defaultOfficeMode === 'cards' && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-500 text-white font-bold">✓</span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-white/50">
+                        Klassisk veckovy med 7 kolumner sida vid sida.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setDefaultOfficeMode('whiteboard')}
+                      className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                        defaultOfficeMode === 'whiteboard'
+                          ? 'bg-blue-600/20 border-blue-500 text-white'
+                          : 'bg-white/[0.03] border-white/10 text-white/70 hover:border-white/20'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-xs font-bold">Whiteboard-vy (Rullande)</span>
+                        {defaultOfficeMode === 'whiteboard' && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-500 text-white font-bold">✓</span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-white/50">
+                        Rullande dag-för-dag tabell med Aktivitet, Projekt, Status, Tid, Plats, Kund, Personal &amp; Fordon.
+                      </p>
+                    </button>
                   </div>
                 </div>
 
