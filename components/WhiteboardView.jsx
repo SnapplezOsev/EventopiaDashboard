@@ -4,6 +4,8 @@ import {
   getStatusBadgeStyle,
   getWarehouseStatusInfo,
   formatEventTimeBadge,
+  formatFullDateRange,
+  isMultiDayRange,
   isFunctionCompleted,
   shortenLeverans
 } from '@/lib/statusUtils';
@@ -12,7 +14,7 @@ import { getWeekDetails } from '@/lib/weekUtils';
 // Shared 8-column grid definition for exact vertical alignment across sticky header & all rows:
 // 1. Aktivitet  2. Projekt  3. Status (+ right-aligned warehouse icon)  4. Tid  5. Plats  6. Kund  7. Personal  8. Fordon
 const WB_GRID_COLS =
-  'grid grid-cols-[minmax(72px,0.62fr)_minmax(185px,2.2fr)_minmax(132px,1.06fr)_minmax(86px,0.72fr)_minmax(102px,0.95fr)_minmax(92px,0.85fr)_minmax(135px,1.25fr)_minmax(76px,0.65fr)] gap-2 items-center';
+  'grid grid-cols-[minmax(72px,0.62fr)_minmax(180px,2.02fr)_minmax(132px,1.06fr)_minmax(112px,1.02fr)_minmax(96px,0.88fr)_minmax(88px,0.80fr)_minmax(135px,1.25fr)_minmax(76px,0.65fr)] gap-2 items-center';
 
 function getLocalDayKey(date) {
   const y = date.getFullYear();
@@ -55,6 +57,13 @@ function formatTimeShort(iso) {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return '--:--';
   return d.toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatDayMonthShort(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  return `${d.getDate()}/${d.getMonth() + 1}`;
 }
 
 function formatCompactTime(func) {
@@ -521,6 +530,8 @@ const StandaloneRow = memo(function StandaloneRow({ func, onFunctionClick, nowMs
   const isDone = isFunctionCompleted(func, nowMs ?? undefined);
 
   const timeString = formatCompactTime(func);
+  const isMultiDay = !func.isUnscheduled && isMultiDayRange(func.planperiod_start, func.planperiod_end);
+  const timeTooltip = isMultiDay ? formatFullDateRange(func.planperiod_start, func.planperiod_end) : timeString;
   const displayStatus = isAppointment || isInternalShift ? null : func.statusName || 'Okänd';
   const warehouseStatus = !isAppointment && !isInternalShift ? func.warehouseStatus : null;
 
@@ -576,8 +587,8 @@ const StandaloneRow = memo(function StandaloneRow({ func, onFunctionClick, nowMs
       <StatusCell statusName={displayStatus} warehouseStatus={warehouseStatus} />
 
       {/* 4. Tid */}
-      <div className="min-w-0 whitespace-nowrap overflow-hidden">
-        <span className={`inline-block text-[11px] font-mono font-bold px-1.5 py-0.5 rounded-md leading-none ${timeBadgeClass}`}>
+      <div className="min-w-0 whitespace-nowrap overflow-hidden" title={timeTooltip}>
+        <span className={`inline-block max-w-full truncate ${isMultiDay ? 'text-[10px] tracking-tight' : 'text-[11px]'} font-mono font-bold px-1.5 py-0.5 rounded-md leading-none ${timeBadgeClass}`}>
           {timeString}
         </span>
       </div>
@@ -631,7 +642,11 @@ const ProjectGroupBlock = memo(function ProjectGroupBlock({ group, onFunctionCli
   const totalAssigned = group.functions.reduce((sum, f) => sum + (f.assignedCrew?.length || 0), 0);
   const isFullyStaffed = totalAssigned >= totalRequired;
 
-  const spanStr = `${formatTimeShort(group.earliestStartIso)}–${formatTimeShort(group.latestEndIso)}`;
+  const isSpanMultiDay = isMultiDayRange(group.earliestStartIso, group.latestEndIso);
+  const spanStr = isSpanMultiDay
+    ? `${formatDayMonthShort(group.earliestStartIso)} ${formatTimeShort(group.earliestStartIso)}–${formatDayMonthShort(group.latestEndIso)} ${formatTimeShort(group.latestEndIso)}`
+    : `${formatTimeShort(group.earliestStartIso)}–${formatTimeShort(group.latestEndIso)}`;
+  const spanTooltip = isSpanMultiDay ? formatFullDateRange(group.earliestStartIso, group.latestEndIso) : spanStr;
   const isUnknownCustomer = !group.sharedCustomer || group.sharedCustomer === 'Okänd Kund';
 
   return (
@@ -661,8 +676,8 @@ const ProjectGroupBlock = memo(function ProjectGroupBlock({ group, onFunctionCli
         <StatusCell statusName={displayStatus} warehouseStatus={group.warehouseStatus} />
 
         {/* 4. Tid */}
-        <div className="min-w-0 whitespace-nowrap overflow-hidden">
-          <span className="text-[10px] font-mono font-semibold text-white/45 leading-none">
+        <div className="min-w-0 whitespace-nowrap overflow-hidden" title={spanTooltip}>
+          <span className={`block truncate ${isSpanMultiDay ? 'text-[9.5px] tracking-tight' : 'text-[10px]'} font-mono font-semibold text-white/45 leading-none`}>
             {spanStr}
           </span>
         </div>
@@ -718,6 +733,8 @@ const ProjectGroupBlock = memo(function ProjectGroupBlock({ group, onFunctionCli
         {group.functions.map((func) => {
           const isDone = isFunctionCompleted(func, effectiveNow);
           const timeString = formatCompactTime(func);
+          const isMultiDay = !func.isUnscheduled && isMultiDayRange(func.planperiod_start, func.planperiod_end);
+          const timeTooltip = isMultiDay ? formatFullDateRange(func.planperiod_start, func.planperiod_end) : timeString;
           const timeBadgeClass = isDone
             ? 'bg-white/10 text-white/60'
             : func.isUnscheduled
@@ -754,8 +771,8 @@ const ProjectGroupBlock = memo(function ProjectGroupBlock({ group, onFunctionCli
               </div>
 
               {/* 4. Tid */}
-              <div className="min-w-0 whitespace-nowrap overflow-hidden">
-                <span className={`inline-block text-[11px] font-mono font-bold px-1.5 py-0.5 rounded-md leading-none ${timeBadgeClass}`}>
+              <div className="min-w-0 whitespace-nowrap overflow-hidden" title={timeTooltip}>
+                <span className={`inline-block max-w-full truncate ${isMultiDay ? 'text-[10px] tracking-tight' : 'text-[11px]'} font-mono font-bold px-1.5 py-0.5 rounded-md leading-none ${timeBadgeClass}`}>
                   {timeString}
                 </span>
               </div>

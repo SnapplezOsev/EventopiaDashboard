@@ -1,5 +1,6 @@
 'use client';
 import { useState } from 'react';
+import { isMultiDayRange } from '@/lib/statusUtils';
 
 export default function RentmanSyncModal({ 
   pendingList = [], 
@@ -14,6 +15,12 @@ export default function RentmanSyncModal({
     const s = new Date(startStr);
     const dateFormatted = s.toLocaleDateString('sv-SE', { weekday: 'short', day: 'numeric', month: 'short' });
     const startTime = s.toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' });
+    if (endStr && isMultiDayRange(startStr, endStr)) {
+      const e = new Date(endStr);
+      const endDateFormatted = e.toLocaleDateString('sv-SE', { weekday: 'short', day: 'numeric', month: 'short' });
+      const endTime = e.toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' });
+      return `${dateFormatted} kl. ${startTime} – ${endDateFormatted} kl. ${endTime}`;
+    }
     const endTime = endStr ? new Date(endStr).toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' }) : '';
     return `${dateFormatted} kl. ${startTime}${endTime ? ` – ${endTime}` : ''}`;
   };

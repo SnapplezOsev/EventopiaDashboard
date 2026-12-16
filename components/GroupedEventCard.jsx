@@ -1,6 +1,6 @@
 'use client';
 import { memo, useRef, useState, useEffect } from 'react';
-import { getStatusBadgeStyle, getWarehouseStatusInfo, formatEventTimeBadge, isFunctionCompleted, shortenLeverans } from '@/lib/statusUtils';
+import { getStatusBadgeStyle, getWarehouseStatusInfo, formatEventTimeBadge, formatFullDateRange, isMultiDayRange, isFunctionCompleted, shortenLeverans } from '@/lib/statusUtils';
 
 function areGroupedPropsEqual(prevProps, nextProps) {
   if (prevProps.onFunctionClick !== nextProps.onFunctionClick) return false;
@@ -146,6 +146,8 @@ function GroupedEventCard({ group, onFunctionClick, nowMs }) {
           const assignedCount = func.assignedCrew?.length || 0;
           const isFullyAssigned = assignedCount >= requiredAmount;
           const timeString = formatEventTimeBadge(func);
+          const isMultiDay = !func.isUnscheduled && isMultiDayRange(func.planperiod_start, func.planperiod_end);
+          const timeTooltip = isMultiDay ? formatFullDateRange(func.planperiod_start, func.planperiod_end) : timeString;
           
           const initials = func.assignedCrew?.map(c => {
             const parts = c.name.split(' ');
@@ -165,11 +167,12 @@ function GroupedEventCard({ group, onFunctionClick, nowMs }) {
             ? 'bg-amber-500/[0.08] hover:bg-amber-500/[0.12] border border-amber-500/30 border-dashed'
             : 'bg-white/[0.05] hover:bg-white/[0.09] border border-white/10 hover:border-white/20';
 
+          const timeSizeClass = isMultiDay ? 'text-[11px]' : 'text-xs';
           const timeBadgeClass = isDone
-            ? 'bg-white/10 text-white/70 text-xs font-bold'
+            ? `bg-white/10 text-white/70 ${timeSizeClass} font-bold`
             : func.isUnscheduled
             ? 'bg-amber-500/25 text-amber-200 border border-amber-500/40 text-xs font-bold'
-            : 'bg-white/15 text-white text-xs font-bold';
+            : `bg-white/15 text-white ${timeSizeClass} font-bold`;
 
           return (
             <div
@@ -181,11 +184,11 @@ function GroupedEventCard({ group, onFunctionClick, nowMs }) {
               className={`active:scale-[0.98] transition-all rounded-xl p-2 cursor-pointer flex flex-col gap-1 shadow-sm ${itemStyleClass}`}
             >
               {/* Row 1: Time and Function Name */}
-              <div className="flex justify-between items-center w-full">
-                <div className={`${timeBadgeClass} px-2 py-0.5 rounded-md font-bold tracking-wide`}>
+              <div className="flex justify-between items-center w-full gap-2">
+                <div className={`${timeBadgeClass} px-2 py-0.5 rounded-md font-bold tracking-wide shrink-0 whitespace-nowrap`} title={timeTooltip}>
                   {timeString}
                 </div>
-                <div className={`font-bold ${isDone ? 'text-white/70' : 'text-white'} text-xs truncate max-w-[150px] text-right`} title={func.name}>
+                <div className={`font-bold ${isDone ? 'text-white/70' : 'text-white'} text-xs truncate min-w-0 text-right`} title={func.name}>
                   {shortenLeverans(func.name)}
                 </div>
               </div>

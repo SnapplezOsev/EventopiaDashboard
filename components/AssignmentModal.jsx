@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { getStatusBadgeStyle, formatEventTimeBadge, formatFullDateRange, isFunctionCompleted, shortenLeverans, getWarehouseStatusInfo } from '@/lib/statusUtils';
+import { getStatusBadgeStyle, formatEventTimeBadge, formatFullDateRange, isMultiDayRange, isFunctionCompleted, shortenLeverans, getWarehouseStatusInfo } from '@/lib/statusUtils';
 
 export default function AssignmentModal({ 
   func, 
@@ -71,8 +71,14 @@ export default function AssignmentModal({
                 )}
 
                 <div className={`text-sm px-3 py-1 rounded-lg font-medium border ${func.isUnscheduled ? 'text-amber-200 bg-amber-500/20 border-amber-500/30' : 'text-white/80 bg-black/40 border-white/10'}`}>
-                  {func.isUnscheduled 
+                  {func.isUnscheduled
                     ? formatEventTimeBadge(func)
+                    : func.isAllDay
+                    ? isMultiDayRange(func.planperiod_start, func.planperiod_end)
+                      ? `${formatDate(func.planperiod_start)} – ${formatDate(func.planperiod_end)} | Hela dagen`
+                      : `${formatDate(func.planperiod_start)} | Hela dagen`
+                    : isMultiDayRange(func.planperiod_start, func.planperiod_end)
+                    ? `${formatDate(func.planperiod_start)} ${formatTime(func.planperiod_start)} – ${formatDate(func.planperiod_end)} ${formatTime(func.planperiod_end)}`
                     : `${formatDate(func.planperiod_start)} | ${formatTime(func.planperiod_start)} – ${formatTime(func.planperiod_end)}`
                   }
                 </div>

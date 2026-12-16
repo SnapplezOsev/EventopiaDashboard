@@ -1,6 +1,6 @@
 'use client';
 import { memo, useRef, useState, useEffect, useCallback } from 'react';
-import { getStatusBadgeStyle, getWarehouseStatusInfo, formatEventTimeBadge, isFunctionCompleted, shortenLeverans } from '@/lib/statusUtils';
+import { getStatusBadgeStyle, getWarehouseStatusInfo, formatEventTimeBadge, formatFullDateRange, isMultiDayRange, isFunctionCompleted, shortenLeverans } from '@/lib/statusUtils';
 
 function areEventCardPropsEqual(prevProps, nextProps) {
   if (prevProps.onClick !== nextProps.onClick) return false;
@@ -94,6 +94,8 @@ function EventCard({ func, onClick, onCardClick, nowMs }) {
   const isFullyAssigned = assignedCount >= requiredAmount;
   
   const timeString = formatEventTimeBadge(func);
+  const isMultiDay = !func.isUnscheduled && isMultiDayRange(func.planperiod_start, func.planperiod_end);
+  const timeTooltip = isMultiDay ? formatFullDateRange(func.planperiod_start, func.planperiod_end) : timeString;
   
   // Create initials e.g. "Emil Reinfeldt" -> "ER"
   const initials = func.assignedCrew?.map(c => {
@@ -122,11 +124,12 @@ function EventCard({ func, onClick, onCardClick, nowMs }) {
     ? 'bg-amber-500/[0.08] hover:bg-amber-500/[0.14] border border-amber-500/35 border-dashed shadow-sm'
     : 'bg-white/[0.07] hover:bg-white/[0.12] border border-white/10 hover:border-white/25 shadow-sm';
 
+  const timeSizeClass = isMultiDay ? 'text-[11px]' : 'text-xs';
   const timeBadgeClass = isDone
-    ? 'bg-white/10 text-white/70 text-xs font-bold'
+    ? `bg-white/10 text-white/70 ${timeSizeClass} font-bold`
     : func.isUnscheduled
     ? 'bg-amber-500/25 text-amber-200 border border-amber-500/40 text-xs font-bold'
-    : 'bg-white/15 text-white text-xs font-bold shadow-sm';
+    : `bg-white/15 text-white ${timeSizeClass} font-bold shadow-sm`;
 
   return (
     <div 
@@ -134,11 +137,11 @@ function EventCard({ func, onClick, onCardClick, nowMs }) {
       className={`relative active:scale-[0.97] transition-all rounded-xl p-2 cursor-pointer group shadow-sm flex flex-col gap-1.5 ${cardStyleClass} ${justUpdated ? 'card-updated' : ''}`}
     >
       {/* Row 1: Time and Function */}
-      <div className="flex justify-between items-center w-full">
-        <div className={`${timeBadgeClass} px-2 py-0.5 rounded-md font-bold tracking-wide`}>
+      <div className="flex justify-between items-center w-full gap-2">
+        <div className={`${timeBadgeClass} px-2 py-0.5 rounded-md font-bold tracking-wide shrink-0 whitespace-nowrap`} title={timeTooltip}>
           {timeString}
         </div>
-        <div className={`font-bold ${isDone ? 'text-white/70' : 'text-white'} text-sm truncate max-w-[150px] text-right`} title={func.name}>
+        <div className={`font-bold ${isDone ? 'text-white/70' : 'text-white'} text-sm truncate min-w-0 text-right`} title={func.name}>
           {shortenLeverans(func.name)}
         </div>
       </div>
