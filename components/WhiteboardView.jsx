@@ -14,7 +14,14 @@ import { getWeekDetails } from '@/lib/weekUtils';
 // Shared 8-column grid definition for exact vertical alignment across sticky header & all rows:
 // 1. Aktivitet  2. Projekt  3. Status (+ right-aligned warehouse icon)  4. Tid  5. Plats  6. Kund  7. Personal  8. Fordon
 const WB_GRID_COLS =
-  'grid grid-cols-[minmax(72px,0.62fr)_minmax(180px,2.02fr)_minmax(132px,1.06fr)_minmax(112px,1.02fr)_minmax(96px,0.88fr)_minmax(88px,0.80fr)_minmax(135px,1.25fr)_minmax(76px,0.65fr)] gap-2 items-center';
+  'grid grid-cols-[minmax(96px,0.72fr)_minmax(210px,2.05fr)_minmax(182px,1.24fr)_minmax(142px,1.05fr)_minmax(120px,0.95fr)_minmax(108px,0.85fr)_minmax(125px,1.0fr)_minmax(92px,0.68fr)] gap-2 items-center';
+
+function formatCrewShortName(fullName) {
+  if (!fullName || typeof fullName !== 'string') return '';
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length <= 1) return parts[0] || '';
+  return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
+}
 
 function getLocalDayKey(date) {
   const y = date.getFullYear();
@@ -366,8 +373,8 @@ function StatusCell({ statusName, warehouseStatus }) {
   if (!statusName && !warehouseInfo) {
     return (
       <div className="flex items-center justify-between gap-1.5 min-w-0">
-        <span className="text-white/20 text-xs leading-none">—</span>
-        <span className="w-5 shrink-0" />
+        <span className="text-white/25 text-base leading-none">—</span>
+        <span className="w-7 shrink-0" />
       </div>
     );
   }
@@ -377,19 +384,19 @@ function StatusCell({ statusName, warehouseStatus }) {
       <div className="min-w-0 overflow-hidden flex items-center">
         {statusName ? (
           <span
-            className={`text-[9px] px-1.5 py-0.5 rounded-full border ${projStatusClass} font-bold uppercase tracking-wide truncate leading-none`}
+            className={`text-[13px] px-2.5 py-0.5 rounded-full border ${projStatusClass} font-extrabold uppercase tracking-wide truncate leading-tight`}
             title={`Status: ${statusName}`}
           >
             {statusName}
           </span>
         ) : (
-          <span className="text-white/20 text-xs leading-none">—</span>
+          <span className="text-white/25 text-base leading-none">—</span>
         )}
       </div>
-      <div className="w-5 shrink-0 flex justify-end items-center">
+      <div className="w-7 shrink-0 flex justify-end items-center">
         {warehouseInfo && (
           <span
-            className="text-[12px] leading-none"
+            className="text-[18px] leading-none"
             title={`Lagerstatus: ${warehouseInfo.label}`}
           >
             {warehouseInfo.icon}
@@ -405,7 +412,7 @@ function ActivityCell({ func }) {
   return (
     <div className="flex items-center min-w-0 whitespace-nowrap overflow-hidden">
       <span
-        className={`inline-block text-[10px] font-black tracking-wider px-1.5 py-0.5 rounded-md border leading-none truncate ${tag.badgeClass}`}
+        className={`inline-block text-sm font-black tracking-wider px-2 py-0.5 rounded-md border leading-tight truncate ${tag.badgeClass}`}
         title={tag.title || tag.label}
       >
         {tag.label}
@@ -423,14 +430,14 @@ function CrewCell({ func, isAppointment, isDone }) {
   if (func.isUnscheduled) {
     return (
       <div className="flex items-center min-w-0 whitespace-nowrap overflow-hidden">
-        <span className="text-[10px] px-1.5 py-0.5 rounded font-bold text-amber-300 bg-amber-500/15 border border-amber-500/30 leading-none">
+        <span className="text-sm px-2 py-0.5 rounded font-bold text-amber-300 bg-amber-500/15 border border-amber-500/30 leading-tight">
           ⚠️ Ej tidsatt
         </span>
       </div>
     );
   }
 
-  // Strictly single-line: show up to 2 full names inline, plus "+N" overflow pill with full tooltip
+  // Strictly single-line: show up to 2 short names ("Förnamn E.") inline, plus "+N" overflow pill with full tooltip
   const maxVisible = !isAppointment && !isFullyAssigned ? 1 : 2;
   const visibleCrew = assignedCrew.slice(0, maxVisible);
   const overflowCount = Math.max(0, assignedCrew.length - visibleCrew.length);
@@ -440,8 +447,9 @@ function CrewCell({ func, isAppointment, isDone }) {
     <div className="flex items-center gap-1 min-w-0 whitespace-nowrap overflow-hidden" title={fullNamesTitle || undefined}>
       {visibleCrew.map((c) => {
         const isLocal = c.source === 'local';
+        const shortName = formatCrewShortName(c.name);
         const pillClass = isDone
-          ? 'bg-white/10 text-white/70 border-white/15'
+          ? 'bg-white/10 text-white/75 border-white/15'
           : isLocal
           ? 'bg-emerald-500/15 text-emerald-200 border-amber-400/45'
           : 'bg-emerald-500/15 text-emerald-200 border-emerald-500/30';
@@ -449,23 +457,23 @@ function CrewCell({ func, isAppointment, isDone }) {
         return (
           <span
             key={c.projectCrewId || `${c.crewId}-${c.name}`}
-            className={`inline-flex items-center gap-1 text-[11px] font-semibold px-1.5 py-0.5 rounded-md border truncate leading-none ${pillClass}`}
+            className={`inline-flex items-center gap-1 text-[15px] font-bold px-2 py-0.5 rounded-md border truncate leading-tight ${pillClass}`}
           >
             {isLocal && <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />}
-            <span className="truncate">{c.name}</span>
+            <span className="truncate">{shortName}</span>
           </span>
         );
       })}
 
       {overflowCount > 0 && (
-        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-200 border border-emerald-500/30 shrink-0 leading-none">
+        <span className="text-sm font-bold px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-200 border border-emerald-500/30 shrink-0 leading-tight">
           +{overflowCount}
         </span>
       )}
 
       {!isAppointment && !isFullyAssigned && (
         <span
-          className={`inline-flex items-center text-[10px] font-bold px-1.5 py-0.5 rounded-md border shrink-0 leading-none ${
+          className={`inline-flex items-center text-[15px] font-bold px-2 py-0.5 rounded-md border shrink-0 leading-tight ${
             assignedCount === 0
               ? 'bg-red-500/20 text-red-200 border-red-500/40'
               : 'bg-amber-500/20 text-amber-200 border-amber-500/40'
@@ -478,7 +486,7 @@ function CrewCell({ func, isAppointment, isDone }) {
       )}
 
       {isAppointment && assignedCount === 0 && (
-        <span className="text-white/25 text-xs leading-none">—</span>
+        <span className="text-white/25 text-base leading-none">—</span>
       )}
     </div>
   );
@@ -486,15 +494,15 @@ function CrewCell({ func, isAppointment, isDone }) {
 
 function VehiclesCell({ vehicleNames }) {
   if (!vehicleNames || vehicleNames.length === 0) {
-    return <span className="text-white/25 text-xs leading-none">—</span>;
+    return <span className="text-white/25 text-base leading-none">—</span>;
   }
 
   const label = vehicleNames.join(', ');
 
   return (
     <div className="flex items-center min-w-0 whitespace-nowrap overflow-hidden" title={label}>
-      <span className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-md bg-white/10 text-white/85 border border-white/15 font-medium truncate leading-none">
-        <span className="text-[10px]">🚚</span>
+      <span className="inline-flex items-center gap-1 text-[15px] px-2 py-0.5 rounded-md bg-white/10 text-white/90 border border-white/15 font-medium truncate leading-tight">
+        <span className="text-sm">🚚</span>
         <span className="truncate">{label}</span>
       </span>
     </div>
@@ -567,18 +575,18 @@ const StandaloneRow = memo(function StandaloneRow({ func, onFunctionClick, nowMs
   return (
     <div
       onClick={() => onFunctionClick(func)}
-      className={`${WB_GRID_COLS} px-3 py-1 min-h-[28px] cursor-pointer transition-colors duration-75 ${rowClass}`}
+      className={`${WB_GRID_COLS} px-3 py-1.5 min-h-[36px] cursor-pointer transition-colors duration-75 ${rowClass}`}
     >
       {/* 1. Aktivitet (LEV, RIGG, RIV, RET, MÖTE...) */}
       <ActivityCell func={func} />
 
       {/* 2. Projekt */}
-      <div className="min-w-0 flex items-center gap-1.5 whitespace-nowrap overflow-hidden" title={rowTooltip}>
+      <div className="min-w-0 flex items-center gap-2 whitespace-nowrap overflow-hidden" title={rowTooltip}>
         <span
-          className="w-1.5 h-1.5 rounded-full shrink-0"
+          className="w-2.5 h-2.5 rounded-full shrink-0"
           style={{ backgroundColor: accentColor }}
         />
-        <span className={`font-bold text-xs truncate ${isDone ? 'text-white/75' : 'text-white'}`}>
+        <span className={`font-bold text-[18px] truncate leading-tight ${isDone ? 'text-white/75' : 'text-white'}`}>
           {primaryTitle}
         </span>
       </div>
@@ -588,7 +596,7 @@ const StandaloneRow = memo(function StandaloneRow({ func, onFunctionClick, nowMs
 
       {/* 4. Tid */}
       <div className="min-w-0 whitespace-nowrap overflow-hidden" title={timeTooltip}>
-        <span className={`inline-block max-w-full truncate ${isMultiDay ? 'text-[10px] tracking-tight' : 'text-[11px]'} font-mono font-bold px-1.5 py-0.5 rounded-md leading-none ${timeBadgeClass}`}>
+        <span className={`inline-block max-w-full truncate ${isMultiDay ? 'text-[13px] tracking-tight' : 'text-[16px]'} font-mono font-bold px-2 py-0.5 rounded-md leading-tight ${timeBadgeClass}`}>
           {timeString}
         </span>
       </div>
@@ -596,11 +604,11 @@ const StandaloneRow = memo(function StandaloneRow({ func, onFunctionClick, nowMs
       {/* 5. Plats */}
       <div className="min-w-0 whitespace-nowrap overflow-hidden">
         {func.locationName ? (
-          <span className="text-xs text-white/80 font-medium truncate block leading-tight" title={func.locationName}>
+          <span className="text-[16px] text-white/90 font-medium truncate block leading-tight" title={func.locationName}>
             {func.locationName}
           </span>
         ) : (
-          <span className="text-white/25 text-xs leading-none">—</span>
+          <span className="text-white/25 text-base leading-none">—</span>
         )}
       </div>
 
@@ -608,13 +616,13 @@ const StandaloneRow = memo(function StandaloneRow({ func, onFunctionClick, nowMs
       <div className="min-w-0 whitespace-nowrap overflow-hidden">
         {func.customerName ? (
           <span
-            className={`text-xs truncate block leading-tight ${isUnknownCustomer ? 'text-white/30' : 'text-white/80 font-medium'}`}
+            className={`text-[16px] truncate block leading-tight ${isUnknownCustomer ? 'text-white/30' : 'text-white/90 font-medium'}`}
             title={func.customerName}
           >
             {func.customerName}
           </span>
         ) : (
-          <span className="text-white/25 text-xs leading-none">—</span>
+          <span className="text-white/25 text-base leading-none">—</span>
         )}
       </div>
 
@@ -652,22 +660,22 @@ const ProjectGroupBlock = memo(function ProjectGroupBlock({ group, onFunctionCli
   return (
     <div className={isAllDone ? 'opacity-65 hover:opacity-100' : ''}>
       {/* Single-line Project Header Strip */}
-      <div className={`${WB_GRID_COLS} px-3 py-1 min-h-[26px] bg-white/[0.04]`}>
+      <div className={`${WB_GRID_COLS} px-3 py-1.5 min-h-[34px] bg-white/[0.04]`}>
         {/* 1. Aktivitet (shown per sub-row below) */}
         <div className="min-w-0 whitespace-nowrap">
-          <span className="text-white/20 text-xs select-none leading-none">—</span>
+          <span className="text-white/25 text-base select-none leading-none">—</span>
         </div>
 
         {/* 2. Projekt */}
-        <div className="min-w-0 flex items-center gap-1.5 whitespace-nowrap overflow-hidden" title={group.projectName}>
+        <div className="min-w-0 flex items-center gap-2 whitespace-nowrap overflow-hidden" title={group.projectName}>
           <span
-            className="w-2 h-2 rounded-full shrink-0"
+            className="w-2.5 h-2.5 rounded-full shrink-0"
             style={{ backgroundColor: accentColor }}
           />
-          <span className="font-bold text-xs text-white truncate">
+          <span className="font-bold text-[18px] text-white truncate leading-tight">
             {group.projectName}
           </span>
-          <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/10 text-white/60 font-semibold shrink-0 leading-none">
+          <span className="text-xs px-2 py-0.5 rounded bg-white/10 text-white/75 font-bold shrink-0 leading-none">
             {group.functions.length}
           </span>
         </div>
@@ -677,7 +685,7 @@ const ProjectGroupBlock = memo(function ProjectGroupBlock({ group, onFunctionCli
 
         {/* 4. Tid */}
         <div className="min-w-0 whitespace-nowrap overflow-hidden" title={spanTooltip}>
-          <span className={`block truncate ${isSpanMultiDay ? 'text-[9.5px] tracking-tight' : 'text-[10px]'} font-mono font-semibold text-white/45 leading-none`}>
+          <span className={`block truncate ${isSpanMultiDay ? 'text-xs tracking-tight' : 'text-sm'} font-mono font-semibold text-white/60 leading-tight`}>
             {spanStr}
           </span>
         </div>
@@ -685,11 +693,11 @@ const ProjectGroupBlock = memo(function ProjectGroupBlock({ group, onFunctionCli
         {/* 5. Plats */}
         <div className="min-w-0 whitespace-nowrap overflow-hidden">
           {group.sharedLocation ? (
-            <span className="text-xs text-white/80 font-medium truncate block leading-tight" title={group.sharedLocation}>
+            <span className="text-[16px] text-white/90 font-medium truncate block leading-tight" title={group.sharedLocation}>
               {group.sharedLocation}
             </span>
           ) : (
-            <span className="text-white/20 text-xs leading-none">—</span>
+            <span className="text-white/25 text-base leading-none">—</span>
           )}
         </div>
 
@@ -697,20 +705,20 @@ const ProjectGroupBlock = memo(function ProjectGroupBlock({ group, onFunctionCli
         <div className="min-w-0 whitespace-nowrap overflow-hidden">
           {group.sharedCustomer ? (
             <span
-              className={`text-xs truncate block leading-tight ${isUnknownCustomer ? 'text-white/30' : 'text-white/80 font-medium'}`}
+              className={`text-[16px] truncate block leading-tight ${isUnknownCustomer ? 'text-white/30' : 'text-white/90 font-medium'}`}
               title={group.sharedCustomer}
             >
               {group.sharedCustomer}
             </span>
           ) : (
-            <span className="text-white/20 text-xs leading-none">—</span>
+            <span className="text-white/25 text-base leading-none">—</span>
           )}
         </div>
 
         {/* 7. Personal (Summary count) */}
         <div className="min-w-0 flex items-center whitespace-nowrap">
           <span
-            className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md border leading-none ${
+            className={`text-sm font-bold px-2 py-0.5 rounded-md border leading-tight ${
               isFullyStaffed
                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                 : 'bg-red-500/20 text-red-200 border-red-500/35'
@@ -750,7 +758,7 @@ const ProjectGroupBlock = memo(function ProjectGroupBlock({ group, onFunctionCli
             <div
               key={func.id}
               onClick={() => onFunctionClick(func)}
-              className={`${WB_GRID_COLS} px-3 py-1 min-h-[26px] cursor-pointer transition-colors duration-75 hover:bg-white/[0.07] ${
+              className={`${WB_GRID_COLS} px-3 py-1.5 min-h-[34px] cursor-pointer transition-colors duration-75 hover:bg-white/[0.07] ${
                 isDone ? 'opacity-65 hover:opacity-100' : ''
               } ${func.isUnscheduled ? 'bg-amber-500/[0.05]' : ''}`}
             >
@@ -759,20 +767,20 @@ const ProjectGroupBlock = memo(function ProjectGroupBlock({ group, onFunctionCli
 
               {/* 2. Projekt / Function detail */}
               <div className="min-w-0 pl-3.5 flex items-center gap-1.5 whitespace-nowrap overflow-hidden" title={func.name}>
-                <span className="text-white/25 text-[11px] shrink-0 select-none">└</span>
-                <span className={`text-xs font-medium truncate ${isDone ? 'text-white/60' : 'text-white/85'}`}>
+                <span className="text-white/35 text-sm shrink-0 select-none">└</span>
+                <span className={`text-[16px] font-medium truncate leading-tight ${isDone ? 'text-white/65' : 'text-white/90'}`}>
                   {shortenLeverans(func.name)}
                 </span>
               </div>
 
               {/* 3. Status (inherited from project header above) */}
               <div className="min-w-0 whitespace-nowrap">
-                <span className="text-white/15 text-xs select-none leading-none">·</span>
+                <span className="text-white/20 text-base select-none leading-none">·</span>
               </div>
 
               {/* 4. Tid */}
               <div className="min-w-0 whitespace-nowrap overflow-hidden" title={timeTooltip}>
-                <span className={`inline-block max-w-full truncate ${isMultiDay ? 'text-[10px] tracking-tight' : 'text-[11px]'} font-mono font-bold px-1.5 py-0.5 rounded-md leading-none ${timeBadgeClass}`}>
+                <span className={`inline-block max-w-full truncate ${isMultiDay ? 'text-[13px] tracking-tight' : 'text-[16px]'} font-mono font-bold px-2 py-0.5 rounded-md leading-tight ${timeBadgeClass}`}>
                   {timeString}
                 </span>
               </div>
@@ -780,22 +788,22 @@ const ProjectGroupBlock = memo(function ProjectGroupBlock({ group, onFunctionCli
               {/* 5. Plats */}
               <div className="min-w-0 whitespace-nowrap overflow-hidden">
                 {showRowLocation ? (
-                  <span className="text-xs text-white/75 truncate block leading-tight" title={func.locationName}>
+                  <span className="text-[16px] text-white/85 truncate block leading-tight" title={func.locationName}>
                     {func.locationName}
                   </span>
                 ) : (
-                  <span className="text-white/15 text-xs select-none leading-none">·</span>
+                  <span className="text-white/20 text-base select-none leading-none">·</span>
                 )}
               </div>
 
               {/* 6. Kund */}
               <div className="min-w-0 whitespace-nowrap overflow-hidden">
                 {showRowCustomer ? (
-                  <span className="text-xs text-white/75 truncate block leading-tight" title={func.customerName}>
+                  <span className="text-[16px] text-white/85 truncate block leading-tight" title={func.customerName}>
                     {func.customerName}
                   </span>
                 ) : (
-                  <span className="text-white/15 text-xs select-none leading-none">·</span>
+                  <span className="text-white/20 text-base select-none leading-none">·</span>
                 )}
               </div>
 
@@ -832,7 +840,7 @@ const DaySection = memo(function DaySection({
       {bucket.showWeekDivider && (
         <div className="flex items-center gap-2.5 py-1">
           <div className="h-[1px] flex-1 bg-white/10" />
-          <span className="text-[10px] font-bold uppercase tracking-widest text-blue-300/80 bg-blue-500/10 border border-blue-400/20 px-2.5 py-0.5 rounded-full leading-none">
+          <span className="text-[13px] font-bold uppercase tracking-widest text-blue-300/90 bg-blue-500/10 border border-blue-400/20 px-3 py-0.5 rounded-full leading-tight">
             Vecka {bucket.weekNum}
           </span>
           <div className="h-[1px] flex-1 bg-white/10" />
@@ -840,9 +848,9 @@ const DaySection = memo(function DaySection({
       )}
 
       {isEmpty ? (
-        /* Ultra-slim Empty Day Row (~24px tall) */
+        /* Ultra-slim Empty Day Row */
         <div
-          className={`flex items-center justify-between px-3 py-1 rounded-lg border ${
+          className={`flex items-center justify-between px-3 py-1.5 rounded-lg border ${
             bucket.isToday
               ? 'bg-blue-500/12 border-blue-400/35'
               : bucket.isWeekend
@@ -851,35 +859,35 @@ const DaySection = memo(function DaySection({
           }`}
         >
           <div className="flex items-center gap-2">
-            {bucket.isToday && <span className="w-2 h-2 rounded-full bg-blue-400 shrink-0" />}
+            {bucket.isToday && <span className="w-2.5 h-2.5 rounded-full bg-blue-400 shrink-0" />}
             <h3
-              className={`text-[11px] font-semibold tracking-wide leading-none ${
+              className={`text-[15px] font-semibold tracking-wide leading-tight ${
                 bucket.isToday
                   ? 'text-blue-200 font-bold'
                   : bucket.isWeekend
-                  ? 'text-white/40'
-                  : 'text-white/55'
+                  ? 'text-white/50'
+                  : 'text-white/65'
               }`}
             >
               {bucket.dayHeader}
             </h3>
             {bucket.isToday && (
-              <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-blue-500 text-white leading-none">
+              <span className="text-xs font-black uppercase px-2 py-0.5 rounded-full bg-blue-500 text-white leading-none">
                 Idag
               </span>
             )}
             {bucket.isTomorrow && (
-              <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-white/10 text-white/70 leading-none">
+              <span className="text-xs font-bold uppercase px-2 py-0.5 rounded-full bg-white/10 text-white/75 leading-none">
                 Imorgon
               </span>
             )}
             {bucket.isMonday && (
-              <span className="text-[10px] text-blue-300/75 bg-blue-500/10 px-1.5 py-0.5 rounded font-mono leading-none">
+              <span className="text-sm text-blue-300/85 bg-blue-500/10 px-2 py-0.5 rounded font-mono leading-none">
                 v.{bucket.weekNum}
               </span>
             )}
           </div>
-          <span className="text-[10px] text-white/25 font-mono select-none leading-none">
+          <span className="text-sm text-white/35 font-mono select-none leading-none">
             Inga bokningar
           </span>
         </div>
@@ -892,9 +900,9 @@ const DaySection = memo(function DaySection({
               : 'bg-white/[0.02] border-white/[0.08]'
           }`}
         >
-          {/* Compact Date & Day Header Row (~26px tall) */}
+          {/* Compact Date & Day Header Row */}
           <div
-            className={`px-3 py-1 flex items-center justify-between border-b ${
+            className={`px-3 py-1.5 flex items-center justify-between border-b ${
               bucket.isToday
                 ? 'bg-blue-500/15 border-blue-400/25'
                 : bucket.isWeekend
@@ -902,25 +910,25 @@ const DaySection = memo(function DaySection({
                 : 'bg-white/[0.04] border-white/[0.06]'
             }`}
           >
-            <div className="flex items-center gap-2">
-              {bucket.isToday && <span className="w-2 h-2 rounded-full bg-blue-400 shrink-0" />}
-              <h3 className="text-xs font-bold text-white tracking-wide leading-none">
+            <div className="flex items-center gap-2.5">
+              {bucket.isToday && <span className="w-2.5 h-2.5 rounded-full bg-blue-400 shrink-0" />}
+              <h3 className="text-[18px] font-bold text-white tracking-wide leading-tight">
                 {bucket.dayHeader}
               </h3>
               {bucket.isToday && (
-                <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-blue-500 text-white leading-none">
+                <span className="text-xs font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-500 text-white leading-none">
                   Idag
                 </span>
               )}
               {bucket.isTomorrow && (
-                <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-white/12 text-white/85 leading-none">
+                <span className="text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-white/12 text-white/85 leading-none">
                   Imorgon
                 </span>
               )}
               {bucket.isMonday && (
                 <span
-                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded leading-none ${
-                    isCurrentIsoWeek ? 'text-blue-300/80 bg-blue-500/10' : 'text-white/50 bg-white/5'
+                  className={`text-sm font-mono px-2 py-0.5 rounded leading-none ${
+                    isCurrentIsoWeek ? 'text-blue-300/90 bg-blue-500/10' : 'text-white/60 bg-white/5'
                   }`}
                 >
                   v.{bucket.weekNum}
@@ -1152,7 +1160,7 @@ export default function WhiteboardView({
           {onLoadEarlier && (
             <button
               onClick={onLoadEarlier}
-              className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/12 active:scale-95 border border-white/10 text-white/75 hover:text-white text-[11px] font-semibold transition-colors flex items-center gap-1 cursor-pointer shrink-0"
+              className="px-3 py-1 rounded-lg bg-white/5 hover:bg-white/12 active:scale-95 border border-white/10 text-white/80 hover:text-white text-sm font-semibold transition-colors flex items-center gap-1 cursor-pointer shrink-0"
               title="Visa tidigare dagar"
             >
               <span>↑</span>
@@ -1160,14 +1168,14 @@ export default function WhiteboardView({
             </button>
           )}
 
-          <span className="text-[11px] font-semibold text-white/70 px-2 py-1 rounded-lg bg-black/25 border border-white/5 truncate">
+          <span className="text-sm font-semibold text-white/75 px-2.5 py-1 rounded-lg bg-black/25 border border-white/5 truncate">
             📅 {rangeLabel}
           </span>
 
           {(!todayVisible || startOffsetDays < 0) && (
             <button
               onClick={() => scrollToToday('smooth')}
-              className="px-2.5 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 active:scale-95 border border-blue-400/35 text-blue-200 text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+              className="px-3 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 active:scale-95 border border-blue-400/35 text-blue-200 text-sm font-bold transition-colors cursor-pointer shrink-0"
             >
               Till idag
             </button>
@@ -1176,26 +1184,26 @@ export default function WhiteboardView({
 
         <div className="flex items-center gap-2 shrink-0">
           {totalUnassigned > 0 && (
-            <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-red-500/15 text-red-200 border border-red-500/30 flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
+            <span className="text-sm font-bold px-2.5 py-0.5 rounded-lg bg-red-500/15 text-red-200 border border-red-500/30 flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-red-400" />
               <span>{totalUnassigned} obemannade</span>
             </span>
           )}
 
           <button
             onClick={handleToggleGroupByProject}
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors active:scale-95 flex items-center gap-1.5 cursor-pointer ${
+            className={`px-3 py-1 rounded-lg text-sm font-bold border transition-colors active:scale-95 flex items-center gap-1.5 cursor-pointer ${
               groupByProject
                 ? 'bg-blue-500/20 text-blue-200 border-blue-400/35 hover:bg-blue-500/30'
-                : 'bg-white/5 text-white/60 border-white/10 hover:text-white hover:bg-white/10'
+                : 'bg-white/5 text-white/65 border-white/10 hover:text-white hover:bg-white/10'
             }`}
             title="Gruppera flera aktiviteter som tillhör samma projekt på samma dag"
           >
             <span>{groupByProject ? '🗂️' : '📄'}</span>
             <span>Gruppera projekt</span>
             <span
-              className={`text-[9px] px-1.5 py-0.5 rounded-full leading-none ${
-                groupByProject ? 'bg-blue-400 text-black font-black' : 'bg-white/10 text-white/60'
+              className={`text-xs px-1.5 py-0.5 rounded-full leading-none ${
+                groupByProject ? 'bg-blue-400 text-black font-black' : 'bg-white/10 text-white/65'
               }`}
             >
               {groupByProject ? 'På' : 'Av'}
@@ -1210,15 +1218,15 @@ export default function WhiteboardView({
         className="flex-1 overflow-auto custom-scrollbar relative"
         style={{ willChange: 'scroll-position' }}
       >
-        <div className="min-w-[920px] pb-4">
+        <div className="min-w-[1140px] pb-4">
           {/* Opaque Sticky 8-Column Header */}
-          <div className="sticky top-0 z-20 bg-[#0d1528] border-b border-white/10 px-2.5 py-1.5">
-            <div className={`${WB_GRID_COLS} px-3 text-[10px] font-bold uppercase tracking-wider text-white/50`}>
+          <div className="sticky top-0 z-20 bg-[#0d1528] border-b border-white/10 px-2.5 py-2">
+            <div className={`${WB_GRID_COLS} px-3 text-[13px] font-extrabold uppercase tracking-wider text-white/65`}>
               <div>Aktivitet</div>
               <div>Projekt</div>
               <div className="flex items-center justify-between">
                 <span>Status</span>
-                <span className="w-5 text-right text-[9px] text-white/35" title="Lagerstatus">📦</span>
+                <span className="w-7 text-right text-sm text-white/50" title="Lagerstatus">📦</span>
               </div>
               <div>Tid</div>
               <div>Plats</div>
