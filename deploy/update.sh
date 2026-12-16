@@ -26,6 +26,8 @@ if [[ -d "$PARENT_DIR/.git" ]]; then
 fi
 
 STATUS_FILE="$APP_DIR/data/update-status.json"
+FORCE_MARKER="$APP_DIR/data/.force-update"
+LOCK_FILE="$APP_DIR/data/.update.lock"
 
 # Rensa disken vid anrop med --clean
 if [[ "${1:-}" == "--clean" ]]; then
@@ -60,19 +62,34 @@ info() { log "ℹ  $*"; }
 ok()   { log "✔  $*"; }
 err()  { log "✖  $*" >&2; }
 
+json_escape() {
+    local s="${1:-}"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/ }"
+    s="${s//$'\r'/}"
+    printf '%s' "$s"
+}
+
 write_status() {
     local status="$1"
     local stage="$2"
-    local message="$3"
+    local message
+    message="$(json_escape "$3")"
     local progress="$4"
-    local error="${5:-}"
+    local error_raw="${5:-}"
+    local error_json="null"
+    if [[ -n "$error_raw" ]]; then
+        error_json="\"$(json_escape "$error_raw")\""
+    fi
     local now
     now=$(date +%s%3N 2>/dev/null || echo "$(date +%s)000")
     local target="${REMOTE_HASH:-}"
     local targetShort="${target:0:7}"
+    local tmp_file="${STATUS_FILE}.tmp.$$"
 
     mkdir -p "$(dirname "$STATUS_FILE")" 2>/dev/null || true
-    cat <<EOF > "$STATUS_FILE"
+    cat <<EOF > "$tmp_file"
 {
   "status": "$status",
   "stage": "$stage",
@@ -80,17 +97,34 @@ write_status() {
   "progress": $progress,
   "updatedAt": $now,
   "targetCommit": "$targetShort",
-  "error": $(if [[ -n "$error" ]]; then echo "\"$error\""; else echo "null"; fi)
+  "error": $error_json
 }
 EOF
-    chown "$APP_USER:$APP_USER" "$STATUS_FILE" 2>/dev/null || true
+    chown "$APP_USER:$APP_USER" "$tmp_file" 2>/dev/null || true
+    mv -f "$tmp_file" "$STATUS_FILE"
+}
+
+ensure_sudoers() {
+    if [[ $EUID -eq 0 && -d "/etc/sudoers.d" ]]; then
+        chmod +x "$APP_DIR/deploy/update.sh" 2>/dev/null || true
+        local sudoers_target="/etc/sudoers.d/${APP_NAME}"
+        local sudoers_tmp="/tmp/${APP_NAME}.sudoers.$$"
+        echo "${APP_USER} ALL=(ALL) NOPASSWD: ${APP_DIR}/deploy/update.sh, /usr/bin/bash ${APP_DIR}/deploy/update.sh, /bin/bash ${APP_DIR}/deploy/update.sh, /usr/bin/systemctl, /bin/systemctl" > "$sudoers_tmp"
+        chmod 0440 "$sudoers_tmp"
+        if ! command -v visudo &>/dev/null || visudo -cf "$sudoers_tmp" &>/dev/null; then
+            mv -f "$sudoers_tmp" "$sudoers_target"
+        else
+            rm -f "$sudoers_tmp" 2>/dev/null || true
+        fi
+    fi
 }
 
 on_error() {
     local exit_code="$1"
     local line_no="$2"
+    rm -f "$FORCE_MARKER" 2>/dev/null || true
     err "Uppdatering avbröts med felkod $exit_code på rad $line_no"
-    write_status "error" "failed" "Uppdateringen misslyckades vid rad $line_no (felkod $exit_code)" 0 "Fel på rad $line_no i update.sh"
+    write_status "error" "failed" "Uppdateringen misslyckades vid rad $line_no (felkod $exit_code)" 0 "Fel på rad $line_no i update.sh (kod $exit_code)"
     exit "$exit_code"
 }
 trap 'on_error $? $LINENO' ERR
@@ -102,6 +136,33 @@ if [[ ! -d "$APP_DIR/.git" ]]; then
     exit 1
 fi
 
+mkdir -p "$APP_DIR/data" 2>/dev/null || true
+
+# Förhindra samtidiga uppdateringar (t.ex. timer + manuell knapp samtidigt)
+if command -v flock &>/dev/null; then
+    exec 9>"$LOCK_FILE"
+    if ! flock -n 9; then
+        info "En annan uppdatering pågår redan — avslutar."
+        exit 0
+    fi
+fi
+
+# Kontrollera om uppdateringen triggades manuellt (--force/-f eller .force-update-markör)
+FORCE="${1:-}"
+IS_MANUAL=false
+if [[ "$FORCE" == "--force" || "$FORCE" == "-f" ]]; then
+    IS_MANUAL=true
+elif [[ -f "$FORCE_MARKER" ]]; then
+    FORCE="--force"
+    IS_MANUAL=true
+    rm -f "$FORCE_MARKER" 2>/dev/null || true
+fi
+
+# Rapportera direkt vid manuell uppdatering så UI ser att skriptet lever innan git fetch
+if [[ "$IS_MANUAL" == "true" ]]; then
+    write_status "running" "fetching" "Ansluter till GitHub och hämtar senaste versionen..." 10
+fi
+
 cd "$APP_DIR"
 
 # Konfigurera safe.directory för att förhindra dubiös ägarskaps-fel (exit code 128)
@@ -110,8 +171,8 @@ git config --system --add safe.directory "*" 2>/dev/null || true
 git config --global --add safe.directory "$APP_DIR" 2>/dev/null || true
 
 if [[ $EUID -eq 0 ]]; then
-    # Sätt ägarskap till app-användaren och konfigurera användarens git
-    chown -R "$APP_USER:$APP_USER" "$APP_DIR" 2>/dev/null || true
+    # Snabb ägarskapskontroll på .git och data (undvik att chown:a hela node_modules före fetch)
+    chown -R "$APP_USER:$APP_USER" "$APP_DIR/.git" "$APP_DIR/data" 2>/dev/null || true
     sudo -H -u "$APP_USER" git config --global --add safe.directory "$APP_DIR" 2>/dev/null || true
     sudo -H -u "$APP_USER" git config --global --add safe.directory "*" 2>/dev/null || true
 fi
@@ -129,7 +190,6 @@ fi
 LOCAL_HASH=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
 REMOTE_HASH=$(git rev-parse origin/main 2>/dev/null || git rev-parse origin/master 2>/dev/null || echo "$LOCAL_HASH")
 
-FORCE="${1:-}"
 if [[ "$LOCAL_HASH" == "$REMOTE_HASH" && "$FORCE" != "--force" && "$FORCE" != "-f" ]]; then
     info "Ingen uppdatering tillgänglig (${LOCAL_HASH:0:8})"
     exit 0
@@ -156,6 +216,9 @@ else
 fi
 ok "Git pull klar"
 
+# Säkerställ sudoers och körbarhetsbit på update.sh efter git reset
+ensure_sudoers
+
 # Återställ .env.local
 if [[ -f "/tmp/.env.local.backup" ]]; then
     cp "/tmp/.env.local.backup" "$APP_DIR/.env.local"
@@ -173,17 +236,17 @@ else
 fi
 ok "npm-paket installerade"
 
-# Sätt fulla rättigheter till användaren innan bygge så inga gamla filer låser sig
-if [[ $EUID -eq 0 ]]; then
-    chown -R "$APP_USER:$APP_USER" "$APP_DIR"
-fi
-rm -rf "$APP_DIR/.next/standalone" 2>/dev/null || true
-
 # Uppdatera version.json innan build så att den bakas in i Next.js-bygget
 FINAL_COMMIT="${REMOTE_HASH:-$(git rev-parse HEAD 2>/dev/null || echo 'unknown')}"
 echo "{\"commit\": \"${FINAL_COMMIT:0:7}\"}" > "$APP_DIR/version.json" 2>/dev/null || true
 mkdir -p "$APP_DIR/data" 2>/dev/null || true
 echo "{\"commit\": \"${FINAL_COMMIT:0:7}\"}" > "$APP_DIR/data/version.json" 2>/dev/null || true
+
+# Sätt fulla rättigheter till användaren innan bygge så inga gamla filer låser sig
+if [[ $EUID -eq 0 ]]; then
+    chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+fi
+rm -rf "$APP_DIR/.next/standalone" 2>/dev/null || true
 
 # Bygg
 info "Bygger om appen..."
@@ -249,4 +312,3 @@ fi
 # Automatisk diskunderhåll efter uppdatering
 journalctl --vacuum-size=50M 2>/dev/null || true
 rm -rf /tmp/* /var/tmp/* 2>/dev/null || true
-

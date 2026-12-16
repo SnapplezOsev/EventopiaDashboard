@@ -40,9 +40,10 @@ export default function SettingsModal({ onClose, onSave, currentSettings }) {
     };
   }, []);
 
-  const startPolling = useCallback(() => {
+  const startPolling = useCallback((initialCommit = null) => {
     if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     let consecutiveErrors = 0;
+    let consecutiveIdle = 0;
     let hasSeenRestart = false;
 
     pollTimerRef.current = setInterval(async () => {
@@ -56,34 +57,57 @@ export default function SettingsModal({ onClose, onSave, currentSettings }) {
         const st = data.updateStatus;
         if (st) {
           if (st.status === 'running') {
+            consecutiveIdle = 0;
             setUpdateStage(st.stage || 'running');
             setUpdateStatusMsg(st.message || 'Uppdatering pågår...');
-            setUpdateProgress(st.progress || 30);
+            setUpdateProgress(typeof st.progress === 'number' && st.progress > 0 ? st.progress : 15);
             if (st.stage === 'restarting') {
               hasSeenRestart = true;
             }
           } else if (st.status === 'success') {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
+            setIsUpdating(false);
             setUpdateStage('complete');
             setUpdateProgress(100);
             setUpdateStatusMsg(st.message || 'Uppdatering slutförd! Laddar om sidan...');
             setTimeout(() => {
               window.location.reload();
             }, 2500);
+            return;
           } else if (st.status === 'error') {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
             setIsUpdating(false);
             setUpdateStage('failed');
             setUpdateProgress(0);
-            setUpdateStatusMsg(`Uppdateringen misslyckades: ${st.error || st.message}`);
+            setUpdateStatusMsg(st.message || `Uppdateringen misslyckades: ${st.error || 'Okänt fel'}`);
+            return;
+          } else if (st.status === 'idle') {
+            consecutiveIdle += 1;
+            if (!hasSeenRestart && consecutiveIdle > 15) {
+              clearInterval(pollTimerRef.current);
+              pollTimerRef.current = null;
+              setIsUpdating(false);
+              setUpdateStage('failed');
+              setUpdateProgress(0);
+              setUpdateStatusMsg('Uppdateringen avslutades utan statusrapport. Kontrollera loggarna på enheten (journalctl -u eventopia-dashboard-updater).');
+              return;
+            }
           }
         }
 
-        if (hasSeenRestart && (!data.hasUpdate || data.currentCommit === data.latestCommit)) {
+        const commitChanged = Boolean(
+          initialCommit &&
+          data.currentCommit &&
+          data.currentCommit !== 'unknown' &&
+          data.currentCommit !== initialCommit
+        );
+
+        if (hasSeenRestart && (commitChanged || !data.hasUpdate || data.currentCommit === data.latestCommit)) {
           clearInterval(pollTimerRef.current);
           pollTimerRef.current = null;
+          setIsUpdating(false);
           setUpdateStage('complete');
           setUpdateProgress(100);
           setUpdateStatusMsg(`Uppdatering klar! Kör nu version ${data.currentCommit}. Laddar om...`);
@@ -120,8 +144,18 @@ export default function SettingsModal({ onClose, onSave, currentSettings }) {
           setIsUpdating(true);
           setUpdateStage(data.updateStatus.stage || 'running');
           setUpdateStatusMsg(data.updateStatus.message || 'Uppdatering pågår...');
-          setUpdateProgress(data.updateStatus.progress || 30);
-          startPolling();
+          setUpdateProgress(
+            typeof data.updateStatus.progress === 'number' && data.updateStatus.progress > 0
+              ? data.updateStatus.progress
+              : 15
+          );
+          startPolling(data.currentCommit || null);
+        } else if (data.updateStatus?.status === 'error') {
+          setUpdateStage('failed');
+          setUpdateProgress(0);
+          setUpdateStatusMsg(
+            data.updateStatus.message || data.updateStatus.error || 'Senaste uppdateringen misslyckades.'
+          );
         }
       }
     } catch (err) {
@@ -195,9 +229,10 @@ export default function SettingsModal({ onClose, onSave, currentSettings }) {
   };
 
   const handleTriggerUpdate = async () => {
+    const initialCommit = updateInfo?.currentCommit || null;
     setIsUpdating(true);
     setUpdateStatusMsg('Kontrollerar och påbörjar uppdatering...');
-    setUpdateProgress(10);
+    setUpdateProgress(5);
     setUpdateStage('starting');
 
     try {
@@ -206,6 +241,7 @@ export default function SettingsModal({ onClose, onSave, currentSettings }) {
 
       if (!res.ok || !data.success) {
         setIsUpdating(false);
+        setUpdateProgress(0);
         if (data.isDocker) {
           setUpdateStage('docker_info');
           setUpdateStatusMsg(data.message || 'Dashboarden körs i Docker.');
@@ -216,12 +252,24 @@ export default function SettingsModal({ onClose, onSave, currentSettings }) {
         return;
       }
 
-      setUpdateStatusMsg('Uppdatering påbörjad. Väntar på status...');
-      startPolling();
+      setUpdateStatusMsg(data.message || 'Uppdatering påbörjad. Väntar på status...');
+      startPolling(initialCommit);
     } catch (err) {
       setIsUpdating(false);
+      setUpdateProgress(0);
       setUpdateStage('failed');
       setUpdateStatusMsg('Kunde inte kontakta servern: ' + err.message);
+    }
+  };
+
+  const handleDismissUpdateMessage = async () => {
+    setUpdateStage('none');
+    setUpdateStatusMsg('');
+    setUpdateProgress(0);
+    try {
+      await fetch('/api/system/update', { method: 'DELETE' });
+    } catch (e) {
+      // Ignore cleanup errors
     }
   };
 
@@ -704,9 +752,9 @@ export default function SettingsModal({ onClose, onSave, currentSettings }) {
                   {/* Real-time Progress Bar */}
                   {isUpdating && (
                     <div className="bg-blue-950/40 border border-blue-500/30 rounded-2xl p-4 space-y-3">
-                      <div className="flex items-center justify-between text-xs text-blue-300 font-semibold">
+                      <div className="flex items-center justify-between gap-3 text-xs text-blue-300 font-semibold">
                         <span>{updateStatusMsg || 'Uppdaterar...'}</span>
-                        <span className="font-mono">{updateProgress}%</span>
+                        <span className="font-mono shrink-0">{updateProgress}%</span>
                       </div>
                       <div className="w-full h-2 bg-black/40 rounded-full overflow-hidden border border-white/10">
                         <div 
@@ -714,6 +762,45 @@ export default function SettingsModal({ onClose, onSave, currentSettings }) {
                           style={{ width: `${Math.max(5, Math.min(100, updateProgress))}%` }}
                         />
                       </div>
+                    </div>
+                  )}
+
+                  {/* Terminal / Feedback Banners (Success, Info, Error) */}
+                  {!isUpdating && updateStatusMsg && updateStage === 'complete' && (
+                    <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-2xl p-4 text-xs text-emerald-200 font-medium flex items-center gap-2.5">
+                      <span className="text-base">✓</span>
+                      <span>{updateStatusMsg}</span>
+                    </div>
+                  )}
+
+                  {!isUpdating && updateStatusMsg && updateStage === 'docker_info' && (
+                    <div className="bg-amber-950/40 border border-amber-500/30 rounded-2xl p-4 text-xs text-amber-200 leading-relaxed flex items-start justify-between gap-3">
+                      <span>{updateStatusMsg}</span>
+                      <button
+                        type="button"
+                        onClick={handleDismissUpdateMessage}
+                        className="text-amber-300/70 hover:text-amber-200 shrink-0 font-bold"
+                        title="Stäng meddelande"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  )}
+
+                  {!isUpdating && updateStatusMsg && updateStage === 'failed' && (
+                    <div className="bg-red-950/40 border border-red-500/30 rounded-2xl p-4 text-xs text-red-200 leading-relaxed flex items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="font-bold text-red-300">Uppdateringen misslyckades</div>
+                        <div className="break-words">{updateStatusMsg}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleDismissUpdateMessage}
+                        className="text-red-300/70 hover:text-red-200 shrink-0 font-bold"
+                        title="Rensa felmeddelande"
+                      >
+                        ✕
+                      </button>
                     </div>
                   )}
 

@@ -93,11 +93,6 @@ fi
 usermod -aG video "$APP_USER" 2>/dev/null || true
 usermod -aG input "$APP_USER" 2>/dev/null || true
 
-# Tillåt användaren att köra uppdateringsscriptet och starta om dashboard utan lösenord
-mkdir -p /etc/sudoers.d
-echo "$APP_USER ALL=(ALL) NOPASSWD: $APP_DIR/deploy/update.sh, /usr/bin/systemctl restart $APP_NAME, /usr/bin/systemctl restart ${APP_NAME}.service" > /etc/sudoers.d/99-eventopia-dashboard
-chmod 0440 /etc/sudoers.d/99-eventopia-dashboard
-
 # ============================================================================
 # STEG 3: Klona/kopiera projekt
 # ============================================================================
@@ -269,13 +264,6 @@ WantedBy=timers.target
 EOF
 success "Auto-uppdaterings-tjänst och timer skapad (var ${UPDATE_INTERVAL})"
 
-# Ge webbgränssnittet behörighet att köra uppdateringsskriptet via sudo
-chmod +x "${APP_DIR}/deploy/update.sh" 2>/dev/null || true
-if [[ -d "/etc/sudoers.d" ]]; then
-    echo "eventopia ALL=(ALL) NOPASSWD: ${APP_DIR}/deploy/update.sh, /usr/bin/bash ${APP_DIR}/deploy/update.sh, /bin/bash ${APP_DIR}/deploy/update.sh, /usr/bin/systemctl, /bin/systemctl" > "/etc/sudoers.d/${APP_NAME}"
-    chmod 0440 "/etc/sudoers.d/${APP_NAME}"
-fi
-
 # --- Chromium Kiosk ---
 cat > /etc/systemd/system/${APP_NAME}-kiosk.service << EOF
 [Unit]
@@ -318,9 +306,11 @@ EOF
 success "Kiosk-tjänst skapad"
 
 # --- Skapa sudoers-regel för dashboard-webbuppdatering ---
+chmod +x "${APP_DIR}/deploy/update.sh" 2>/dev/null || true
 mkdir -p /etc/sudoers.d
+rm -f /etc/sudoers.d/99-eventopia-dashboard 2>/dev/null || true
 cat > /etc/sudoers.d/${APP_NAME} << EOF
-${APP_USER} ALL=(ALL) NOPASSWD: ${APP_DIR}/deploy/update.sh, /usr/bin/bash ${APP_DIR}/deploy/update.sh, /usr/bin/systemctl
+${APP_USER} ALL=(ALL) NOPASSWD: ${APP_DIR}/deploy/update.sh, /usr/bin/bash ${APP_DIR}/deploy/update.sh, /bin/bash ${APP_DIR}/deploy/update.sh, /usr/bin/systemctl, /bin/systemctl
 EOF
 chmod 0440 /etc/sudoers.d/${APP_NAME}
 success "Sudoers-regel för webbuppdatering skapad"
